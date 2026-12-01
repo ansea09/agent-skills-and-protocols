@@ -31,8 +31,7 @@
     "defaultPrompt": [
       "Use Doc To Md to convert this local file to Markdown.",
       "Run doc-to-md doctor and convert this PDF.",
-      "Create a PDF audit bundle for this textbook.",
-      "Use the Textbook Audit + OCR Profile for this scanned PDF."
+      "Create a PDF audit bundle for this textbook; for a scanned PDF, use the Textbook Audit + OCR Profile."
     ],
     "brandColor": "#4A6FA5"
   }

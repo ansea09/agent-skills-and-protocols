@@ -154,10 +154,18 @@ Plugin validation checks:
 - every directory under `plugins/` contains `.codex-plugin/plugin.json`;
 - each plugin manifest has `name`, `version`, `description`, `skills`, and `interface`;
 - the manifest `name` matches the plugin directory name;
+- optional `interface.defaultPrompt` is absent, null, or an array of at most
+  three strings of at most 512 Unicode code points each; empty strings remain valid;
 - bundled skills under `plugins/<name>/skills/` contain valid `SKILL.md` files;
 - the repo-local marketplace `.agents/plugins/marketplace.json` lists the plugin;
 - no high-risk private markers are present under `plugins/`;
-- bundled plugin skills match their staged `skills/<name>/` source.
+- bundled plugin skills match their staged `skills/<name>/` source, excluding
+  generated `__pycache__` directories and `*.pyc` bytecode from the comparison.
+
+Run `python3 -B scripts/test-plugin-default-prompts.py` for isolated positive
+and negative metadata fixtures against the actual validator. Use `--results`
+with an explicit path to retain its JSON evidence. This does not exercise the
+document converter or prove plugin activation in an existing app process.
 
 Claude Code profile validation checks:
 

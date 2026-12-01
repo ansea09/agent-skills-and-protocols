@@ -72,6 +72,23 @@ for key in ("version", "description", "skills", "interface"):
     if key not in manifest:
         errors.append(f"plugin.json missing required field: {key}")
 
+# Keep absent/null metadata and empty strings valid; count Unicode characters,
+# not UTF-8 bytes, for the app-server's starter-prompt limits.
+interface = manifest.get("interface")
+if isinstance(interface, dict):
+    prompts = interface.get("defaultPrompt")
+    if prompts is not None:
+        if not isinstance(prompts, list):
+            errors.append("interface.defaultPrompt must be an array of strings or null")
+        else:
+            if len(prompts) > 3:
+                errors.append("interface.defaultPrompt must contain at most 3 prompts")
+            for index, prompt in enumerate(prompts):
+                if not isinstance(prompt, str):
+                    errors.append(f"interface.defaultPrompt[{index}] must be a string")
+                elif len(prompt) > 512:
+                    errors.append(f"interface.defaultPrompt[{index}] must contain at most 512 characters")
+
 if manifest.get("skills") != "./skills/":
     errors.append("plugin.json skills must be ./skills/")
 
@@ -134,7 +151,7 @@ PY
     bundled_skill_name=$(basename "$bundled_skill_dir")
     staged_skill_dir="$repo_root/skills/$bundled_skill_name"
     if [ -d "$staged_skill_dir" ]; then
-      if ! diff -qr "$staged_skill_dir" "$bundled_skill_dir" >/dev/null; then
+      if ! diff -qr -x __pycache__ -x '*.pyc' "$staged_skill_dir" "$bundled_skill_dir" >/dev/null; then
         echo "ERROR: $plugin_name bundled skill '$bundled_skill_name' differs from skills/$bundled_skill_name" >&2
         echo "Run: rsync -a --delete skills/$bundled_skill_name/ plugins/$plugin_name/skills/$bundled_skill_name/" >&2
         failed=1
