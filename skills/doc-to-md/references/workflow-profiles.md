@@ -77,6 +77,10 @@ This is a core runtime workflow because it uses the core pinned Python
 environment. It remains a separate command and output contract, not the default
 `mdown` path and not a separate hash-profile component.
 
+## Illustrated PDF for a Library
+
+For a reading copy of an illustrated book, preserve which example belongs to which revision, figure or caption. Use the [illustrated library PDF workflow](illustrated-library-pdf.md) after the source audit. The ordinary extraction and audit routes remain available for requests for plain text or an asset index.
+
 ## Textbook Audit + OCR Profile
 
 Use this profile when the user is converting trusted local textbook-like PDFs or any PDF where silent quality loss would be costly.
