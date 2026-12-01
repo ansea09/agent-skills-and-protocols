@@ -2,9 +2,9 @@
 
 Use this matrix before installing or publishing `doc-to-md`.
 
-`SKILL.md` frontmatter contains a short machine-readable compatibility summary
-for routing and validation. This file is the canonical compatibility contract;
-when the matrix changes, update the frontmatter summary to match.
+This matrix defines platform support. When support changes, update the
+[machine-readable summary](compatibility.json) alongside the matrix.
+The skill links to the summary through `metadata.compatibility` in `SKILL.md`.
 
 Python minor-version support is governed by
 `references/python-profiles.md`. Do not infer support for `py312`, `py313`, or

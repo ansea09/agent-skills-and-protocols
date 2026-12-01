@@ -341,10 +341,10 @@ The implementation uses Bash, POSIX paths, `install`, symlinks, `mktemp`, Perl,
 PowerShell launchers, Windows path-root handling, and a Windows runtime install
 contract before it can be honestly claimed.
 
-`SKILL.md` frontmatter carries a short machine-readable compatibility summary
-for routing and validation. `references/support-matrix.md` remains the canonical
-compatibility contract. When platform support changes, update both together and
-keep the frontmatter as a summary rather than a duplicate matrix.
+The `metadata.compatibility` field in `SKILL.md` points to
+`references/compatibility.json`. Tools read platform and runtime details from
+that summary. When platform support changes, update the summary alongside
+the canonical contract in `references/support-matrix.md`.
 `references/python-profiles.md` is the canonical profile-level register for
 Python minor-version support and promotion procedure.
 
@@ -546,7 +546,7 @@ The selected driving characteristics are intentionally narrow:
 | Output trustworthiness | Markdown outputs, audit bundle, OCR workflow | Audit bundle, content/audit separation, OCR escalation rules, low-text warnings, regression corpus. |
 | Trust-boundary clarity | Wrappers, hosted/shared scenarios, public docs | Threat model, URI/advanced-mode blocks, input/output root checks, public warnings. |
 | Evolvability | Core/book/OCR/maintenance workflows | Separate runtimes, explicit experimental workflow rule, maintenance lanes, ADR alternatives. |
-| Portability honesty | Support matrix and install profiles | Frontmatter compatibility check, support matrix, Python profile register, doctors. |
+| Portability honesty | Support matrix and install profiles | Compatibility summary check, support matrix, Python profile register, doctors. |
 
 Secondary governed concerns are license/compliance review, dependency
 freshness, vulnerability evidence, and staged/plugin/installed promotion

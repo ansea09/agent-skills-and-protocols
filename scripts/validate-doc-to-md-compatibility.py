@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import json
 import re
 import sys
 
@@ -23,7 +24,7 @@ def frontmatter(text: str, path: Path) -> str:
     raise ValueError(f"{path} frontmatter is not closed")
 
 
-def parse_compatibility(block: str) -> dict[str, object]:
+def parse_legacy_compatibility(block: str) -> dict[str, object]:
     compatibility: dict[str, object] = {}
     in_compat = False
     current_list: str | None = None
@@ -58,6 +59,38 @@ def parse_compatibility(block: str) -> dict[str, object]:
             values.append(unquote(list_match.group(1)))
 
     return compatibility
+
+
+def load_compatibility(skill_dir: Path, block: str) -> dict[str, object]:
+    reference = "references/compatibility.json"
+    manifest = skill_dir / reference
+    references = []
+    in_metadata = False
+    indent = None
+    legacy = False
+    for line in block.splitlines():
+        key, separator, value = line.partition(":")
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        if not line.startswith(" "):
+            in_metadata = key == "metadata" and bool(separator) and not value.strip()
+            legacy |= key == "compatibility" and bool(separator)
+            indent = None
+        elif in_metadata:
+            depth = len(line) - len(line.lstrip(" "))
+            if indent is None:
+                indent = depth
+            if depth == indent and key.strip() == "compatibility" and separator:
+                references.append(unquote(value))
+
+    if legacy and not references and not manifest.exists():
+        return parse_legacy_compatibility(block)
+    if legacy or references != [reference]:
+        raise ValueError(f"expected metadata.compatibility to point to {reference}")
+    summary = json.loads(manifest.read_text(encoding="utf-8"))
+    if not isinstance(summary, dict):
+        raise ValueError(f"{reference} must contain a JSON object")
+    return summary
 
 
 def canonical_environment(value: str) -> str:
@@ -194,7 +227,7 @@ def main(argv: list[str]) -> int:
         return 1
 
     try:
-        compat = parse_compatibility(frontmatter(skill_md.read_text(encoding="utf-8"), skill_md))
+        compat = load_compatibility(skill_dir, frontmatter(skill_md.read_text(encoding="utf-8"), skill_md))
         matrix = parse_support_matrix(support_matrix)
     except Exception as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
@@ -219,7 +252,7 @@ def main(argv: list[str]) -> int:
             print(f"ERROR: doc-to-md compatibility drift: {error}", file=sys.stderr)
         return 1
 
-    print("OK: doc-to-md compatibility frontmatter matches support-matrix.md")
+    print("OK: doc-to-md compatibility summary matches support-matrix.md")
     return 0
 
 

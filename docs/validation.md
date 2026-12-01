@@ -125,9 +125,9 @@ The validation checks:
   metadata entrypoints: `docs/`, `claude-code/`, `protocols/`, `README.md`,
   `README.ru.md`, `skills-index.md`, `registry.yaml`, and
   `.agents/plugins/marketplace.json`;
-- `doc-to-md` frontmatter compatibility matches
-  `skills/doc-to-md/references/support-matrix.md`;
-- `doc-to-md` frontmatter hash profiles are documented in
+- `doc-to-md` links its machine-readable summary through `metadata.compatibility`.
+  The summary matches `skills/doc-to-md/references/support-matrix.md`.
+- Hash profiles from the summary are documented in
   `skills/doc-to-md/references/python-profiles.md` and have matching
   `requirements-*.hashes.txt` files.
 
@@ -210,7 +210,7 @@ Manual review checklist:
 - `fpf-work-guide` behavior docs define `substantive task`, non-substantive interactions, and the agent-side task-admission start event with examples.
 - `doc-to-md` has a staged `README.md` covering install targets, workflow profiles, audit/OCR paths, diagnostics, release notes, and publication boundaries.
 - `doc-to-md` documentation describes one public skill with reusable workflow profiles, not a required `doc-to-md-private` companion skill.
-- `doc-to-md` frontmatter contains a short `compatibility` summary aligned with `references/support-matrix.md`.
+- `doc-to-md` frontmatter points to `references/compatibility.json` through `metadata.compatibility`. Its contents match `references/support-matrix.md`.
 - `doc-to-md` Python minor-version claims are profile-specific and documented in `references/python-profiles.md`; unlisted Python minors stay candidate/unverified.
 - `doc-to-md` keeps personal OCR language preferences and local defaults in private local policy files, outside staged skill and plugin artifacts.
 - `doc-to-md` plugin copy is synchronized with `skills/doc-to-md/`, including reference files such as `workflow-profiles.md` and `local-policy-migration.md`.
