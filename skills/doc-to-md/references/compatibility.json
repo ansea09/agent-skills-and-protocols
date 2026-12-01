@@ -19,6 +19,7 @@
     "standard Unix utilities"
   ],
   "optional_commands": [
+    "Pandoc with the GFM reader for illustrated library PDF verification",
     "tesseract for OCR",
     "Ghostscript or pypdfium2-backed OCRmyPDF rasterization path"
   ],

@@ -51,6 +51,8 @@ Each reviewed page declares its expected figures and HTML tables in reading orde
 
 Rectangles are measured in PDF points, from the upper left of the unrotated visible page. The script compares each image with a rendered crop including the page's display rotation. Use separate rectangles when the preview is cropped and its enlargement shows a wider area. A link directly to the same original PDF and physical page can use `{"href":"../source.pdf#page=1"}`. Omit `target` for an unlinked illustration.
 
+When a figure belongs to a table, give its `"table_cell":[table,row,cell]` address. Indices start at zero and count the rendered cells in each row, including headers. Use `"table_cell":null` for a figure outside the table. If the field is omitted, the verifier can infer the address when exactly one source cell contains the entire figure rectangle. If the adjacent caption is in another cell, inspect the layout in the intended reader.
+
 Use distinctive, literal trailing words from the preceding visible text and leading words from the following text. Include the caption and a neighboring example or paragraph if both determine placement. For a cover or isolated diagram with no adjacent text, supply a short `"visual_placement":"…"` describing its position on the printed page. Without a neighbor or this observation, placement remains open. The renderer normalizes whitespace and keeps image alt text separate. For cells, give the full expected text and bounds taken from the original. When the table uses explicit merged cells, include a `spans` list alongside `rows`, for example `[{"row":0,"cell":1,"rowspan":"1","colspan":"2"}]`. Both indices are zero-based and refer to actual cells in the row. When reading order, scan quality or graphics prevent a native text comparison, add `"visual_reading":"…"` to the cell and record how the visible source text was read. This is a human assertion; the rendered-cell comparison still runs.
 
 The verifier returns `pass`, `fail` or `review`. Missing evidence remains visible. A pass applies to the submitted source roster and the properties tested. It does not by itself establish that a human found every object, that OCR read small print correctly or that every Markdown viewer renders identically. The pixel comparison covers static PNG and JPEG. Symmetric or low-detail images may need visual review. Open the final file in the intended reader for interactions, responsive images or typography on which interpretation depends. Preserve the source, transcript, plan and asset identities with the result. A count of characters, a count of links or a successful commit can supply evidence for a narrower claim.
@@ -58,5 +60,5 @@ The verifier returns `pass`, `fail` or `review`. Missing evidence remains visibl
 To exercise the route using small generated PDFs, run the library regression from the skill directory:
 
 ```bash
-"$book_python" "$skill_dir/tests/library_pdf_regression.py"
+"$book_python" -B -m unittest discover -s "$skill_dir/tests" -p 'library_pdf*regression.py'
 ```

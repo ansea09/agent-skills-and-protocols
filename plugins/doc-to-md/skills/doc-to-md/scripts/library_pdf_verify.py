@@ -13,7 +13,7 @@ from urllib.parse import unquote, urlsplit
 import pymupdf
 
 from library_pdf_render import inspect_markdown
-from library_pdf_source import compare_image, file_signature
+from library_pdf_source import compare_image, file_signature, unrotated_bounds
 from mdown_book import enforce_roots
 
 
@@ -48,7 +48,7 @@ def rectangle(page, values):
     ):
         raise ValueError("expected four finite PDF coordinates")
     rect = pymupdf.Rect(values)
-    if rect.is_empty or not (page.rect * page.derotation_matrix).contains(rect):
+    if rect.is_empty or not unrotated_bounds(page).contains(rect):
         raise ValueError("rectangle outside the unrotated visible page")
     return rect
 
@@ -76,10 +76,10 @@ def table_errors(page, expected, observed, spans):
                 wanted = normalized(cell["text"])
                 if normalized(output) != wanted:
                     yield f"{where}: rendered text differs from the expected cell"
-                if cell.get("visual_reading"):
+                if "visual_reading" in cell:
                     # The source may consist entirely of pixels, or a PDF text layer
                     # may order the lines differently. Keep the reviewer’s evidence.
-                    if not isinstance(cell["visual_reading"], str):
+                    if not isinstance(cell["visual_reading"], str) or not cell["visual_reading"].strip():
                         raise ValueError(f"{where}: describe the visual reading in words")
                 elif normalized(page.get_textbox(rect)) != wanted:
                     yield f"{where}: source rectangle text differs; inspect the printed region"
@@ -94,15 +94,46 @@ def local_asset(markdown, url):
     return path
 
 
+def source_has_content(page):
+    if page.get_text().strip():
+        return True
+    # Empty text layers also occur on scans and vector diagrams. Check the
+    # displayed page, including its background, only when the transcript is empty.
+    scale = min(1.0, 512 / max(page.rect.width, page.rect.height))
+    pixels = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), colorspace=pymupdf.csGRAY, alpha=False)
+    return min(pixels.samples, default=255) < 250
+
+
+def table_cell_for_figure(page, figure, bounds, observed):
+    if "table_cell" in figure:
+        address = figure["table_cell"]
+        if address is None:
+            return None, None
+        if (not isinstance(address, list) or len(address) != 3
+                or any(type(index) is not int or index < 0 for index in address)
+                or tuple(address) not in bounds):
+            raise ValueError("figure table_cell must identify a declared table, row and cell")
+        return address, None
+
+    region = rectangle(page, figure["rect"])
+    matches = [address for address, rect in bounds.items() if rect.contains(region)]
+    if len(matches) == 1:
+        return list(matches[0]), None
+    if matches or observed is not None:
+        return None, "specify the source table cell or declare the figure outside the table"
+    return None, None
+
+
 def verify(source, markdown, plan_path, renderer):
     inputs = {path: file_signature(path) for path in (source, markdown, plan_path)}
     plan = json.loads(plan_path.read_text(encoding="utf-8"))
     source_hash = digest(source)
     if plan["source_sha256"] != source_hash:
         raise ValueError("review plan belongs to another source PDF")
-    rendered = inspect_markdown(markdown, renderer=renderer)
+    markdown = markdown.resolve()  # The renderer resolves bundle links from this directory.
+    rendered = inspect_markdown(markdown, renderer=renderer, context_chars=None)
     errors = list(rendered["errors"])
-    limitations, comparisons, assets = [], [], {}
+    limitations, comparisons, assets = list(rendered.get("limitations", [])), [], {}
     preamble = rendered["pages"].get(0)
     if preamble and (preamble["images"] or preamble["tables"]):
         limitations.append("Figures or tables before the first page anchor require visual review")
@@ -111,7 +142,8 @@ def verify(source, markdown, plan_path, renderer):
             raise ValueError("expected a readable, unlocked PDF with at least one page")
         entries = plan["pages"]
         numbers = list(range(1, len(pdf) + 1))
-        if [entry["page"] for entry in entries] != numbers:
+        if (not isinstance(entries, list) or any(type(entry["page"]) is not int for entry in entries)
+                or [entry["page"] for entry in entries] != numbers):
             raise ValueError("plan must account for each source page once, in PDF order")
         if [n for n in rendered["pages"] if n != 0] != numbers:
             errors.append("rendered page anchors must cover the source PDF in order")
@@ -124,18 +156,32 @@ def verify(source, markdown, plan_path, renderer):
                 if review == "limited" and not entry.get("note", "").strip():
                     raise ValueError(f"page {n}: describe the limitation")
                 limitations.append(f"page {n}: {review}: {entry.get('note', '')}".rstrip())
+            if not isinstance(entry["figures"], list) or not isinstance(entry["tables"], list):
+                raise ValueError(f"page {n}: figures and tables must be arrays")
             output = rendered["pages"].get(n)
             if output is None or review == "pending":
                 continue
-            if not output["text"] and not output["images"] and page.get_text().strip():
-                errors.append(f"page {n}: empty transcript for a source page containing text")
+            if not (output["text"] or output["images"] or output["tables"]) and source_has_content(page):
+                errors.append(f"page {n}: empty transcript for a nonblank source page")
             for message in table_errors(page, entry["tables"], output["tables"], output["table_spans"]):
                 errors.append(f"page {n}: {message}")
             expected, actual = entry["figures"], output["images"]
             if [x["src"] for x in expected] != [x["src"] for x in actual]:
                 errors.append(f"page {n}: rendered figures differ from source roster or order")
+            cell_bounds = {(t, r, c): rectangle(page, cell["rect"])
+                           for t, table in enumerate(entry["tables"])
+                           for r, row in enumerate(table["rows"])
+                           for c, cell in enumerate(row)} if expected else {}
             for ix, (fig, img) in enumerate(zip(expected, actual), 1):
                 where = f"page {n} figure {ix}"
+                observed_cell = img.get("table_cell")
+                wanted_cell, note = table_cell_for_figure(page, fig, cell_bounds, observed_cell)
+                if note:
+                    limitations.append(f"{where}: {note}")
+                elif observed_cell != wanted_cell:
+                    errors.append(f"{where}: expected table cell {wanted_cell}, rendered {observed_cell}")
+                if img.get("alternatives"):
+                    limitations.append(f"{where}: the viewer can choose a different preview from srcset")
                 if not img["visible"]:
                     limitations.append(f"{where}: illustration is hidden in the initial view")
                 if not (fig.get("text_before") or fig.get("text_after") or fig.get("visual_placement", "").strip()):
@@ -147,17 +193,27 @@ def verify(source, markdown, plan_path, renderer):
                         matches = text.endswith(anchor) if side == "before" else text.startswith(anchor)
                         if not anchor or not matches:
                             errors.append(f"{where}: {key} does not match adjacent rendered text")
+                        neighbor_cell = img.get(f"{side}_cell")
+                        if neighbor_cell is not None and observed_cell is not None and neighbor_cell != observed_cell:
+                            limitations.append(f"{where}: {key} belongs to a different table cell; inspect the layout")
                 target = fig.get("target")
                 if img["href"] != (target["href"] if target else None):
                     errors.append(f"{where}: unexpected full-size link {img['href']!r}")
+                if rendered.get("base_href"):
+                    # Bundle-relative URLs no longer identify files beside the Markdown.
+                    # The renderer records this limitation for the whole document.
+                    continue
                 checks = [("inline", img["src"], fig["rect"])]
                 if target and img["href"] == target["href"]:
                     if "rect" in target:
                         checks.append(("full-size", img["href"], target["rect"]))
                     else:
                         # A local link to the actual source page can serve as enlargement.
-                        linked = local_asset(markdown, img["href"])
-                        if not linked.is_file() or urlsplit(img["href"]).fragment != f"page={n}":
+                        try:
+                            linked = local_asset(markdown, img["href"])
+                        except ValueError:
+                            linked = None
+                        if linked is None or not linked.is_file() or urlsplit(img["href"]).fragment != f"page={n}":
                             errors.append(f"{where}: enlargement must link to page {n} of the source PDF")
                         else:
                             inputs.setdefault(linked, file_signature(linked))
@@ -167,7 +223,13 @@ def verify(source, markdown, plan_path, renderer):
                                 errors.append(f"{where}: enlargement points to a different PDF")
                 for role, url, bounds in checks:
                     rectangle(page, bounds)
-                    asset = local_asset(markdown, url)
+                    if not url and img.get("alternatives") and role == "inline":
+                        continue
+                    try:
+                        asset = local_asset(markdown, url)
+                    except ValueError:
+                        limitations.append(f"{where}: {role} does not name a bundle-relative file")
+                        continue
                     if not asset.is_file():
                         errors.append(f"{where}: missing {role} asset {url!r}")
                         continue
@@ -180,8 +242,6 @@ def verify(source, markdown, plan_path, renderer):
                         errors.append(f"{where}: {role} image differs from its PDF region")
                     elif match["status"] != "pass":
                         limitations.append(f"{where}: {role} image needs visual review")
-    if any(link["attribute"] in {"srcset", "imagesrcset"} for link in rendered["links"]):
-        limitations.append("Responsive image alternatives require checking in the intended viewer")
     markdown_hash, plan_hash = digest(markdown), digest(plan_path)
     if any(file_signature(path) != signature for path, signature in inputs.items()):
         raise ValueError("an input or checked image changed during verification; rerun on a stable bundle")

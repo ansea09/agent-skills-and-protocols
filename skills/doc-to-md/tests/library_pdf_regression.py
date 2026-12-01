@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """End-to-end regressions for the illustrated PDF profile. Run in the book venv."""
 
+import hashlib
 import json
 from pathlib import Path
 import shutil
@@ -178,6 +179,78 @@ class IllustratedPDFRegression(unittest.TestCase):
         existing.write_bytes(b"previous evidence\n")
         run_cli(VERIFY_TOOL, "verify", self.source, self.markdown, self.checked, "-o", existing, exit_code=2)
         self.assertEqual(existing.read_bytes(), b"previous evidence\n")
+
+    def store_plan(self, data):
+        plan = self.bundle / "review.json"
+        plan.write_text(json.dumps(data), encoding="utf-8")
+        return plan
+
+    def test_image_wrong_column_with_unchanged_neighbors(self):
+        with pymupdf.open(self.source) as pdf:
+            page = pdf[1]
+            page.draw_rect((30, 58, 310, 174))
+            page.draw_line((204, 58), (204, 174))
+            self.source = self.bundle / "table.pdf"
+            pdf.save(self.source)
+        plan = json.loads(self.checked.read_text())
+        plan["source_sha256"] = hashlib.sha256(self.source.read_bytes()).hexdigest()
+        page_plan = plan["pages"][1]
+        page_plan["tables"] = [{"rows": [[{"text": "", "rect": [30, 58, 204, 174]},
+                                          {"text": "", "rect": [204, 58, 310, 174]}]]}]
+        figure = '<a href="' + ENLARGEMENT + '"><img src="' + PREVIEW + '"></a>'
+        template = "<table><tr><td>{left}</td><td>{right}</td></tr></table>"
+        md_figure = f"[![Pattern]({PREVIEW})]({ENLARGEMENT})"
+        self.write_pages(PAGE_ONE, PAGE_TWO.replace(md_figure, template.format(left=figure, right="")))
+        page_plan["figures"][0]["table_cell"] = [0, 0, 0]
+        self.assertEqual(self.verify(plan=self.store_plan(plan))["status"], "pass")
+        self.write_pages(PAGE_ONE, PAGE_TWO.replace(md_figure, template.format(left="", right=figure)))
+        for declared in (True, False):
+            if not declared:
+                del page_plan["figures"][0]["table_cell"]
+            with self.subTest(declared=declared):
+                report = self.verify(exit_code=1, plan=self.store_plan(plan))
+                self.assertTrue(any("table cell" in e for e in report["errors"]), report)
+
+    def test_empty_transcript_for_scanned_page(self):
+        self.source = self.bundle / "scan.pdf"
+        with pymupdf.open() as pdf:
+            page = pdf.new_page()
+            page.insert_image(pymupdf.Rect(FIGURE), filename=self.bundle / PREVIEW)
+            pdf.new_page()  # Intentionally blank in the source and transcript.
+            pdf.save(self.source)
+        self.write_pages('<a id="pdf-1"></a>', '<a id="pdf-2"></a>')
+        data = {"source_sha256": hashlib.sha256(self.source.read_bytes()).hexdigest(),
+                "pages": [{"page": n, "review": "checked", "tables": [], "figures": []} for n in (1, 2)]}
+        report = self.verify(exit_code=1, plan=self.store_plan(data))
+        self.assertEqual(len(report["errors"]), 1, report)
+        self.assertIn("page 1: empty transcript", report["errors"][0])
+
+    def test_html_base_does_not_compare_the_wrong_local_assets(self):
+        actual = self.bundle / "elsewhere"
+        actual.mkdir()
+        (self.bundle / "assets").rename(actual / "assets")
+        self.write_pages('<base href="elsewhere/">', PAGE_ONE, PAGE_TWO)
+        report = self.verify(exit_code=1)
+        self.assertEqual(report["status"], "review", report)
+        self.assertEqual(report["errors"], [])
+        self.assertEqual(report["comparisons"], [])
+        self.assertTrue(any("base" in item for item in report["limitations"]))
+
+    def test_markdown_symlink_uses_the_same_assets_as_the_renderer(self):
+        alias = self.bundle / "alias" / "book.md"
+        alias.parent.mkdir()
+        alias.symlink_to(self.markdown)
+        self.markdown = alias
+        self.assertEqual(self.verify()["status"], "pass")
+
+    def test_whitespace_cannot_certify_a_visual_reading(self):
+        plan = json.loads(self.checked.read_text())
+        cell = plan["pages"][0]["tables"][0]["rows"][1][1]
+        cell["text"] = "Invented second revision."
+        cell["visual_reading"] = "  "
+        self.write_pages(PAGE_ONE.replace("Write one sentence.<br>Use a heading.", cell["text"]), PAGE_TWO)
+        result = run_cli(VERIFY_TOOL, "verify", self.source, self.markdown, self.store_plan(plan), exit_code=2)
+        self.assertIn("visual reading", result.stderr)
 
     def test_reordered_page_anchors(self):
         # Move complete page sections so each figure and table still has the correct numeric anchor.

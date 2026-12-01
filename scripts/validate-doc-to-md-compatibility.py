@@ -68,11 +68,18 @@ def load_compatibility(skill_dir: Path, block: str) -> dict[str, object]:
     in_metadata = False
     indent = None
     legacy = False
+    seen_metadata = False
     for line in block.splitlines():
         key, separator, value = line.partition(":")
+        # The supported pointer is a fixed path without spaces or a hash.
+        value = re.split(r"(?:^|\s)#", value, maxsplit=1)[0]
         if not line.strip() or line.lstrip().startswith("#"):
             continue
         if not line.startswith(" "):
+            if separator and key == "metadata":
+                if seen_metadata:
+                    raise ValueError("duplicate metadata in SKILL.md frontmatter")
+                seen_metadata = True
             in_metadata = key == "metadata" and bool(separator) and not value.strip()
             legacy |= key == "compatibility" and bool(separator)
             indent = None
@@ -90,6 +97,16 @@ def load_compatibility(skill_dir: Path, block: str) -> dict[str, object]:
     summary = json.loads(manifest.read_text(encoding="utf-8"))
     if not isinstance(summary, dict):
         raise ValueError(f"{reference} must contain a JSON object")
+    for field in ("runtime_requirement", "trust_boundary", "python_profile_policy", "primary_runtime"):
+        if not isinstance(summary.get(field), str) or not summary[field].strip():
+            raise ValueError(f"compatibility.{field} must be a nonempty string")
+    for field in ("required_commands", "optional_commands", "supported_runtimes", "candidate_runtimes",
+                  "experimental_runtimes", "unsupported_runtimes", "hash_profiles"):
+        values = summary.get(field)
+        if not isinstance(values, list) or any(not isinstance(v, str) or not v.strip() for v in values):
+            raise ValueError(f"compatibility.{field} must be a list of nonempty strings")
+    if not summary["required_commands"]:
+        raise ValueError("compatibility.required_commands must not be empty")
     return summary
 
 
@@ -105,58 +122,42 @@ def canonical_environment(value: str) -> str:
 
 def parse_support_matrix(path: Path) -> dict[str, str]:
     matrix: dict[str, str] = {}
+    in_environments = False
     for raw_line in path.read_text(encoding="utf-8").splitlines():
         line = raw_line.strip()
-        if not line.startswith("|") or "---" in line:
+        if not line.startswith("|"):
+            if in_environments:
+                break
             continue
         cells = [cell.strip() for cell in line.strip("|").split("|")]
-        if len(cells) < 3 or cells[0] == "Environment":
-            continue
-        environment = canonical_environment(cells[0]).lower()
-        status = cells[1].lower()
-        matrix[environment] = status
+        if cells[:2] == ["Environment", "Status"]:
+            in_environments = True
+        elif in_environments and len(cells) >= 3 and not cells[0].startswith("---"):
+            matrix[canonical_environment(cells[0]).lower()] = cells[1].lower()
     return matrix
 
 
-def require_status(
-    errors: list[str],
-    matrix: dict[str, str],
-    key: str,
-    values: object,
-    expected_status: str,
-) -> None:
-    if isinstance(values, str):
-        candidates = [values]
-    elif isinstance(values, list):
-        candidates = [str(value) for value in values]
-    else:
-        errors.append(f"compatibility.{key} is missing or has unsupported type")
-        return
-
-    if not candidates:
-        errors.append(f"compatibility.{key} must not be empty")
-        return
-
-    for value in candidates:
-        environment = canonical_environment(value)
-        actual = matrix.get(environment.lower())
-        if actual != expected_status:
-            errors.append(
-                f"compatibility.{key} value {value!r} must match support-matrix status "
-                f"{expected_status!r}; found {actual or 'missing'}"
-            )
-
-
-def require_optional_status(
-    errors: list[str],
-    matrix: dict[str, str],
-    key: str,
-    values: object,
-    expected_status: str,
-) -> None:
-    if values is None:
-        return
-    require_status(errors, matrix, key, values, expected_status)
+def check_runtimes(errors: list[str], matrix: dict[str, str], compat: dict[str, object]) -> None:
+    reported = set()
+    fields = {"primary_runtime": "supported", "supported_runtimes": "supported",
+              "candidate_runtimes": "candidate", "experimental_runtimes": "experimental",
+              "unsupported_runtimes": "unsupported"}
+    for key, status in fields.items():
+        values = compat.get(key)
+        if values is None and key == "supported_runtimes":  # Optional in the legacy frontmatter.
+            continue
+        if isinstance(values, str):
+            values = [values]
+        if not isinstance(values, list) or not values:
+            errors.append(f"compatibility.{key} must declare at least one runtime")
+            continue
+        for value in values:
+            environment = canonical_environment(str(value)).lower()
+            if matrix.get(environment) != status:
+                errors.append(f"compatibility.{key} value {value!r} must match support-matrix status {status!r}")
+            reported.add(environment)
+    for environment in sorted(set(matrix) - reported):
+        errors.append(f"compatibility does not list support-matrix environment {environment!r}")
 
 
 def parse_hash_profiles(values: object, errors: list[str]) -> dict[str, list[str]]:
@@ -187,6 +188,8 @@ def parse_hash_profiles(values: object, errors: list[str]) -> dict[str, list[str
                 f"{', '.join(unknown)}"
             )
             continue
+        if profile in profiles or len(components) != len(set(components)):
+            errors.append(f"duplicate compatibility.hash_profiles entry or component in {value!r}")
         profiles[profile] = components
     return profiles
 
@@ -198,9 +201,15 @@ def require_hash_profile_files(
     profiles: dict[str, list[str]],
 ) -> None:
     register_text = profile_register.read_text(encoding="utf-8") if profile_register.is_file() else ""
+    maintained = {}
+    for line in register_text.splitlines():
+        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        if len(cells) >= 3 and cells[1].casefold() == "supported hash-locked profile":
+            maintained[cells[0].strip("`")] = {c.strip().lower() for c in cells[2].split(",")}
+    if {profile: set(components) for profile, components in profiles.items()} != maintained:
+        errors.append("compatibility.hash_profiles must match all maintained profiles and components "
+                      "in references/python-profiles.md")
     for profile, components in profiles.items():
-        if profile not in register_text:
-            errors.append(f"hash profile {profile!r} must be documented in references/python-profiles.md")
         for component in components:
             path = skill_dir / f"requirements-{component}.{profile}.hashes.txt"
             if not path.is_file():
@@ -236,11 +245,7 @@ def main(argv: list[str]) -> int:
     if compat.get("canonical_reference") != "references/support-matrix.md":
         errors.append("compatibility.canonical_reference must be references/support-matrix.md")
 
-    require_status(errors, matrix, "primary_runtime", compat.get("primary_runtime"), "supported")
-    require_optional_status(errors, matrix, "supported_runtimes", compat.get("supported_runtimes"), "supported")
-    require_status(errors, matrix, "candidate_runtimes", compat.get("candidate_runtimes"), "candidate")
-    require_status(errors, matrix, "experimental_runtimes", compat.get("experimental_runtimes"), "experimental")
-    require_status(errors, matrix, "unsupported_runtimes", compat.get("unsupported_runtimes"), "unsupported")
+    check_runtimes(errors, matrix, compat)
     if "Python minor version" not in str(compat.get("python_profile_policy", "")):
         errors.append("compatibility.python_profile_policy must state the Python minor version boundary")
 

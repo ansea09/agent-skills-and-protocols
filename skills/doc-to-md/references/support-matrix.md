@@ -29,6 +29,7 @@ Python minor-version support is governed by
   profile; this is a package/runtime floor, not a public support claim for
   every Python minor version.
 - `perl` for the core wrapper timeout guard.
+- Pandoc with its GFM reader for the rendered comparison in the illustrated library PDF workflow.
 - `tesseract >= 4.1.1` for OCR on profiles where OCR is installed.
 - Native architecture binaries on macOS arm64; Rosetta-only OCR binaries are treated as a failure.
 

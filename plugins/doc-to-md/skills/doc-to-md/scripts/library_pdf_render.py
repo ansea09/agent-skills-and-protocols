@@ -9,7 +9,7 @@ import re
 import subprocess
 import sys
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
@@ -49,12 +49,18 @@ class Document(HTMLParser):
         self.root = Element("", {})
         self.stack = [self.root]
         self.anchors: Counter[str] = Counter()
+        self.base_href = None
         self.feed(html)
         self.close()
 
     def handle_starttag(self, tag, attrs):
         # HTML permits omission of some end tags in raw lists and tables.
-        if tag in IMPLIED_END:
+        if tag in {"thead", "tbody", "tfoot"}:
+            for i in range(len(self.stack) - 1, 0, -1):
+                if self.stack[i].tag == "table":
+                    del self.stack[i + 1:]
+                    break
+        elif tag in IMPLIED_END:
             closers, stop = IMPLIED_END[tag]
             for i in range(len(self.stack) - 1, 0, -1):
                 if self.stack[i].tag in stop:
@@ -64,7 +70,10 @@ class Document(HTMLParser):
                     break
         node = Element(tag, {key: value or "" for key, value in attrs})
         self.stack[-1].children.append(node)
-        self.anchors.update(anchor_names(node))
+        if not any(parent.tag == "template" for parent in self.stack):
+            self.anchors.update(anchor_names(node))
+            if node.tag == "base" and "href" in node.attrs and self.base_href is None:
+                self.base_href = node.attrs["href"]
         if tag not in VOID:
             self.stack.append(node)
 
@@ -100,8 +109,12 @@ def hidden(node):
                          node.attrs.get("style", ""), re.I) is not None)
 
 
-def element_text(node):
-    """Return readable text, including expandable text but never an image's alt."""
+def first_summary(node):
+    return next((c for c in node.children if isinstance(c, Element) and c.tag == "summary"), None)
+
+
+def element_text(node, *, expanded=True):
+    """Read accessible cell text or just its initial presentation; never use alt."""
     pieces = []
 
     def collect(item):
@@ -110,8 +123,13 @@ def element_text(node):
         elif not hidden(item):
             if item.tag in BLOCK:
                 pieces.append(" ")
-            for child in item.children:
-                collect(child)
+            if item.tag == "details" and "open" not in item.attrs and not expanded:
+                summary = first_summary(item)
+                if summary is not None:
+                    collect(summary)
+            else:
+                for child in item.children:
+                    collect(child)
             if item.tag in BLOCK:
                 pieces.append(" ")
 
@@ -123,6 +141,8 @@ def table_cells(table):
     """Return the actual cells of each row. A nested table gets its own report."""
     rows = []
     spans = []
+    locations = {}
+    expandable = []
 
     def find_rows(parent):
         for item in parent.children:
@@ -134,12 +154,16 @@ def table_cells(table):
             cells = [c for c in item.children if isinstance(c, Element) and c.tag in {"td", "th"} and not hidden(c)]
             rows.append([element_text(cell) for cell in cells])
             for index, cell in enumerate(cells):
+                position = (len(rows) - 1, index)
+                locations[id(cell)] = position
+                if rows[-1][index] != element_text(cell, expanded=False):
+                    expandable.append(position)
                 if "rowspan" in cell.attrs or "colspan" in cell.attrs:
                     spans.append({"row": len(rows) - 1, "cell": index, "rowspan": cell.attrs.get("rowspan", "1"),
                                   "colspan": cell.attrs.get("colspan", "1")})
 
     find_rows(table)
-    return rows, spans
+    return rows, spans, locations, expandable
 
 
 def render_document(path, renderer):
@@ -193,29 +217,81 @@ def new_page():
     return {"images": [], "tables": [], "table_spans": [], "text": "", "visible_text": ""}
 
 
+@dataclass(frozen=True)
+class ReadingContext:
+    visible: bool = True
+    accessible: bool = True
+    href: str | None = None
+    inert: bool = False
+    table_cell: list[int] | None = None
+    figure: int | None = None
+    caption_owner: int | None = None
+    picture_sources: tuple[str, ...] = ()
+
+
 class PageReader:
-    def __init__(self, document, report):
+    def __init__(self, document, report, context_chars):
         self.report = report
+        self.context_chars = context_chars
         self.page = 0
         self.markers = set()
         self.events = {}
-        self.walk(document.root)
+        self.cell_locations = {}
+        self.figure_captions = {}
+        self.image_figures = {}
+        self.walk(document.root, ReadingContext())
         self.finish()
 
     def facts(self):
         return self.report["pages"].setdefault(self.page, new_page())
 
-    def add(self, kind, value="", visible=True):
-        self.events.setdefault(self.page, []).append((kind, value, visible))
+    def add(self, kind, value, context):
+        self.events.setdefault(self.page, []).append((kind, value, context))
 
-    def walk(self, node, href=None, caption="", visible=True, accessible=True):
+    def record_table(self, node, context):
+        rows, spans, locations, expandable = table_cells(node)
+        facts = self.facts()
+        index = len(facts["tables"])
+        for identity, (row, column) in locations.items():
+            self.cell_locations[identity] = [index, row, column]
+        facts["tables"].append(rows)
+        if spans:
+            facts["table_spans"].append({"table": index, "spans": spans})
+        if not context.visible:
+            self.report["limitations"].append(f"Page {self.page} table {index + 1} is inside closed details")
+        elif expandable:
+            positions = ", ".join(f"({r + 1}, {c + 1})" for r, c in expandable)
+            self.report["limitations"].append(f"Page {self.page} table {index + 1}: cells {positions} contain collapsed text")
+
+    def record_image(self, node, context):
+        src = node.attrs.get("src", "")
+        candidates = [*context.picture_sources, *srcset_urls(node.attrs.get("srcset", ""))]
+        image = {"src": src, "href": None if context.inert else context.href, "alt": node.attrs.get("alt", ""),
+                 "alternatives": list(dict.fromkeys(url for url in candidates if url and url != src)),
+                 "table_cell": context.table_cell, "caption": self.figure_captions.get(context.figure, "") if context.visible else "",
+                 "visible": context.visible, "before": "", "before_cell": None, "after": "", "after_cell": None}
+        self.facts()["images"].append(image)
+        self.image_figures[id(image)] = context.figure
+        self.add("image", image, context)
+        if not src and not image["alternatives"]:
+            self.report["errors"].append(f"Page {self.page}: rendered img has no source")
+        if node.attrs.get("usemap") or "ismap" in node.attrs:
+            self.report["limitations"].append(f"Page {self.page}: image map on {src!r} requires checking individual click targets")
+
+    def walk(self, node, context):
         if isinstance(node, str):
-            if accessible:
-                self.add("text", node, visible)
+            if context.accessible:
+                self.add("text", node, context)
             return
+
+        if context.accessible and hidden(node):
+            context = replace(context, accessible=False, visible=False)
         for name in anchor_names(node):
             match = PAGE_ID.fullmatch(name)
             if match:
+                if not context.visible:
+                    self.report["errors"].append(f"PDF page anchor {name!r} is hidden in the initial view")
+                    break
                 self.page = int(match[1])
                 if self.page <= 0 or self.page in self.markers:
                     self.report["errors"].append(f"Invalid or repeated PDF page anchor: {name}")
@@ -223,72 +299,101 @@ class PageReader:
                 self.facts()
                 break
         for attr, url in references(node):
-            self.report["links"].append({"page": self.page, "tag": node.tag, "attribute": attr, "url": url})
-        accessible = accessible and not hidden(node)
-        if not accessible:
+            if node.tag != "base":  # An HTML base establishes resolution; it is not a navigation target.
+                self.report["links"].append({"page": self.page, "tag": node.tag, "attribute": attr,
+                                             "url": url})
+        if node.tag == "template":
+            return  # Its contents are detached from the rendered document.
+        if not context.accessible:
             for child in node.children:
                 if isinstance(child, Element):
-                    self.walk(child, accessible=False, visible=False)
+                    self.walk(child, context)
             return
+
+        if "inert" in node.attrs:
+            context = replace(context, inert=True)
         if node.tag == "a":
-            href = node.attrs.get("href")
+            context = replace(context, href=node.attrs.get("href"))
         if node.tag == "figure":
-            caption = " ".join(element_text(c) for c in node.children if isinstance(c, Element) and c.tag == "figcaption")
-        if node.tag in BLOCK:
-            self.add("break")
+            self.figure_captions[id(node)] = " ".join(element_text(c, expanded=False) for c in node.children
+                                                       if isinstance(c, Element) and c.tag == "figcaption").strip()
+            context = replace(context, figure=id(node), caption_owner=None)
+        if node.tag == "figcaption":
+            context = replace(context, caption_owner=context.figure)
         if node.tag == "table":
-            rows, spans = table_cells(node)
-            facts = self.facts()
-            facts["tables"].append(rows)
-            if spans:
-                facts["table_spans"].append({"table": len(facts["tables"]) - 1, "spans": spans})
-        if node.tag == "img":
-            image = {"src": node.attrs.get("src", ""), "href": href, "alt": node.attrs.get("alt", ""),
-                     "caption": caption, "visible": visible, "before": "", "after": ""}
-            self.facts()["images"].append(image)
-            self.add("image", image, visible)
-            if not image["src"] and not node.attrs.get("srcset"):
-                self.report["errors"].append(f"Page {self.page}: rendered img has no source")
-        collapsed = node.tag == "details" and "open" not in node.attrs
-        for child in node.children:
-            show = visible and (not collapsed or isinstance(child, Element) and child.tag == "summary")
-            self.walk(child, href, caption, show, accessible)
+            self.record_table(node, context)
+            context = replace(context, table_cell=None)
+        if id(node) in self.cell_locations:
+            context = replace(context, table_cell=self.cell_locations[id(node)])
         if node.tag in BLOCK:
-            self.add("break")
+            self.add("break", "", context)
+        if node.tag == "img":
+            self.record_image(node, context)
+
+        collapsed = node.tag == "details" and "open" not in node.attrs
+        summary = first_summary(node) if collapsed else None
+        sources = []
+        for child in node.children:
+            child_context = context
+            if collapsed and child is not summary:
+                child_context = replace(context, visible=False)
+            if node.tag == "picture" and isinstance(child, Element):
+                if child.tag == "source":
+                    sources.extend(srcset_urls(child.attrs.get("srcset", "")))
+                elif child.tag == "img":
+                    child_context = replace(child_context, picture_sources=tuple(sources))
+            self.walk(child, child_context)
+        if node.tag in BLOCK:
+            self.add("break", "", context)
 
     def finish(self):
         for page, events in self.events.items():
             all_text, visible_chunks, chunk = [], [], []
+            chunk_location = (None, None)
 
             def flush():
                 value = normalized("".join(chunk))
                 if value:
-                    visible_chunks.append(value)
+                    visible_chunks.append((value, *chunk_location))
                 chunk.clear()
 
-            for kind, value, visible in events:
+            for kind, value, context in events:
                 if kind == "text":
                     all_text.append(value)
-                    if visible:
+                    if context.visible:
+                        location = context.table_cell, context.caption_owner
+                        if location != chunk_location:
+                            flush()
+                            chunk_location = location
                         chunk.append(value)
                 else:
                     all_text.append(" ")
-                    flush()
-                    if kind == "image" and visible:
-                        visible_chunks.append(value)
+                    if context.visible:
+                        flush()
+                        if kind == "image":
+                            visible_chunks.append((value, context.table_cell, context.caption_owner))
             flush()
             text = normalized("".join(all_text))
             if not text and page not in self.report["pages"]:
                 continue
             facts = self.report["pages"].setdefault(page, new_page())
             facts["text"] = text
-            facts["visible_text"] = " ".join(c for c in visible_chunks if isinstance(c, str))
-            for i, item in enumerate(visible_chunks):
-                if isinstance(item, dict):
-                    if i and isinstance(visible_chunks[i - 1], str):
-                        item["before"] = visible_chunks[i - 1][-CONTEXT_CHARS:]
-                    if i + 1 < len(visible_chunks) and isinstance(visible_chunks[i + 1], str):
-                        item["after"] = visible_chunks[i + 1][:CONTEXT_CHARS]
+            facts["visible_text"] = " ".join(c for c, _, _ in visible_chunks if isinstance(c, str))
+            for i, (item, _, _) in enumerate(visible_chunks):
+                if not isinstance(item, dict):
+                    continue
+                for side, neighbor in (("before", i - 1), ("after", i + 1)):
+                    if not 0 <= neighbor < len(visible_chunks):
+                        continue
+                    adjacent, cell, caption_owner = visible_chunks[neighbor]
+                    if not isinstance(adjacent, str) or caption_owner not in (None, self.image_figures[id(item)]):
+                        continue
+                    if self.context_chars is None:
+                        item[side] = adjacent
+                    else:
+                        limit = self.context_chars
+                        item[side] = adjacent[-limit:] if side == "before" else adjacent[:limit]
+                    item[side + "_cell"] = cell
         if 0 in self.report["pages"]:
             self.report["warnings"].append("Page 0 contains rendered content outside a PDF page anchor.")
         if not self.markers:
@@ -302,6 +407,8 @@ def check_links(report, path, doc, renderer):
         label = f"Page {ref['page']}: {ref['tag']} {ref['attribute']}={url!r}"
         try:
             parts = urlsplit(url)
+            if doc.base_href and not parts.scheme:
+                continue  # The reader has no browsing context for document-level rebasing.
             local_scheme = parts.scheme in {"", "file"}
             local_host = not parts.netloc or (parts.scheme == "file" and parts.netloc.lower() == "localhost")
             if not local_scheme or not local_host:
@@ -337,15 +444,18 @@ def check_links(report, path, doc, renderer):
             report["errors"].append(f"{label}: {exc}")
 
 
-def inspect_markdown(markdown_path, *, renderer="pandoc"):
+def inspect_markdown(markdown_path, *, renderer="pandoc", context_chars=CONTEXT_CHARS):
     """Inspect local GFM. Page keys are integers; zero denotes unanchored content.
 
     text includes expandable text; visible_text and image neighbors use the
     default (closed) presentation. Neighbors stop at another image or page.
+    context_chars=None keeps complete adjacent blocks for exact comparisons.
     PDF destination bounds and external resource contents are not inspected.
     """
-    report = {"pages": {}, "errors": [], "warnings": [], "links": []}
+    report = {"pages": {}, "errors": [], "warnings": [], "links": [], "limitations": []}
     try:
+        if context_chars is not None and (type(context_chars) is not int or context_chars < 1):
+            raise ValueError("context_chars must be a positive integer or None")
         path = Path(markdown_path).resolve()
         enforce_roots(path, "DOC_TO_MD_INPUT_ROOTS", "Markdown input")
         document = render_document(path, renderer)
@@ -355,7 +465,10 @@ def inspect_markdown(markdown_path, *, renderer="pandoc"):
     for name, count in document.anchors.items():
         if count > 1:
             report["errors"].append(f"Duplicate rendered anchor: {name!r}")
-    PageReader(document, report)
+    if document.base_href:
+        report["base_href"] = document.base_href
+        report["limitations"].append(f"HTML base href={document.base_href!r} changes relative targets; inspect them in the intended reader")
+    PageReader(document, report, context_chars)
     check_links(report, path, document, renderer)
     return report
 

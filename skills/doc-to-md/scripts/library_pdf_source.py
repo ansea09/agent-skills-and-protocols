@@ -17,7 +17,20 @@ import pymupdf as fitz
 
 
 def unrotated_bounds(page):
-    return page.rect * page.derotation_matrix
+    # Page.rect is in points after /UserUnit is applied. The translation in
+    # PyMuPDF's rotation_matrix can still be in unscaled PDF user units.
+    box = page.rect
+    if page.rotation in (90, 270):
+        return fitz.Rect(0, 0, box.height, box.width)
+    return fitz.Rect(0, 0, box.width, box.height)
+
+
+def display_matrix(page):
+    rotation = fitz.Matrix(page.rotation)
+    rotated = unrotated_bounds(page) * rotation
+    rotation.e = page.rect.x0 - rotated.x0
+    rotation.f = page.rect.y0 - rotated.y0
+    return rotation
 
 
 def text_evidence(page):
@@ -38,7 +51,8 @@ def column_cues(page, blocks, words):
     """Collect gaps within visual rows. A single gap also matters for isolated examples."""
     directions = {(b["number"], i): line["direction"]
                   for b in blocks for i, line in enumerate(b["lines"])}
-    rotation = page.rotation_matrix
+    rotation = display_matrix(page)
+    inverse = ~rotation
     rows = []
     candidates = []
     for x0, y0, x1, y1, word, block, line, _ in words:
@@ -68,7 +82,7 @@ def column_cues(page, blocks, words):
                 minimum = (max(3, 0.32 * min(box.height, prev.height)) if different_lines
                            else max(16, 1.65 * min(box.height, prev.height), 0.027 * page.rect.width))
                 if gap >= minimum:
-                    segment = fitz.Rect(prev.x1, y, box.x0, y) * page.derotation_matrix
+                    segment = fitz.Rect(prev.x1, y, box.x0, y) * inverse
                     gaps.append({"bbox": list(segment), "width": gap, "left_line": prev_key,
                                  "right_line": key, "separate_lines": different_lines,
                                  "display_right_start": box.x0, "display_row": y})
@@ -173,32 +187,68 @@ def write_inventory(source: Path, output: Path):
             tmp.unlink(missing_ok=True)
 
 
+def png_orientation(stream, length):
+    """Read IFD0 Orientation inside a PNG eXIf chunk without loading its other metadata."""
+    start = stream.tell()
+    header = stream.read(min(8, length))
+    if len(header) != 8 or header[:2] not in (b"II", b"MM"):
+        return None
+    endian = "<" if header[:2] == b"II" else ">"
+    magic, offset = struct.unpack(endian + "HI", header[2:])
+    if magic != 42 or not 8 <= offset <= length - 2:
+        return None
+    stream.seek(start + offset)
+    count_bytes = stream.read(2)
+    if len(count_bytes) != 2:
+        return None
+    count, = struct.unpack(endian + "H", count_bytes)
+    if offset + 2 + count * 12 > length:
+        return None
+    for _ in range(count):
+        entry = stream.read(12)
+        if len(entry) != 12:
+            return None
+        tag, kind, items = struct.unpack(endian + "HHI", entry[:8])
+        if tag == 274:
+            if kind != 3 or items != 1:
+                return None
+            return struct.unpack(endian + "H", entry[8:10])[0]
+    return 1
+
+
 def static_format(path):
-    """Limit the profile to static PNG/JPEG. Reject APNG before MuPDF selects frame one."""
+    """Check PNG chunks on both sides of IDAT. MuPDF's PNG reader ignores eXIf orientation."""
     with path.open("rb") as stream:
         signature = stream.read(8)
         if signature.startswith(b"\xff\xd8\xff"):
             return "jpeg"
         if signature != b"\x89PNG\r\n\x1a\n":
             return None
+        has_image = False
         while header := stream.read(8):
             if len(header) < 8:
                 return None
             size, name = struct.unpack(">I4s", header)
             if name == b"acTL":
                 return None
+            end = stream.tell() + size + 4
+            if name == b"eXIf" and png_orientation(stream, size) != 1:
+                return "png-uncertain-orientation"
             if name == b"IDAT":
-                return "png"
-            stream.seek(size + 4, os.SEEK_CUR)
+                has_image = True
+            if name == b"IEND":
+                return "png" if has_image else None
+            stream.seek(end)
     return None
 
 
 PROFILE_EDGE = 160
 
 
-def profile_pixels(page, area, width, height):
+def profile_pixels(page, area, width, height, render_size=None):
     # Render both documents on white at aligned device coordinates and downsample equally.
-    matrix = fitz.Matrix(3 * width / area.width, 3 * height / area.height)
+    rw, rh = render_size or (3 * width, 3 * height)
+    matrix = fitz.Matrix(rw / area.width, rh / area.height)
     matrix.pretranslate(-area.x0, -area.y0)
     pix = page.get_pixmap(matrix=matrix, clip=area, colorspace=fitz.csRGB, alpha=False)
     return fitz.Pixmap(pix, width, height).samples
@@ -235,9 +285,43 @@ def orientation_score(reference, asset, width, height, flip_x, flip_y, variation
             "max_tile_mae": round(max(tiles[t] / counts[t] for t in tiles), 3)}
 
 
+def local_detail(reference, asset, width, height):
+    """Count localized differences that persist within one pixel in both sample grids."""
+    evidence = {"sample_size": [width, height], "tile_edge": 12,
+                "worst_tile_origin": None, "different_pixels_in_tile": 0}
+    if reference == asset:
+        return evidence
+    tiles = Counter()
+    stride = width * 3
+    neighbors = (-3, 3, -stride, stride, -stride - 3, -stride + 3, stride - 3, stride + 3)
+
+    def different(left, right, i, j):
+        return (abs(left[i] - right[j]) + abs(left[i + 1] - right[j + 1]) +
+                abs(left[i + 2] - right[j + 2])) >= 3 * 55
+
+    for y in range(1, height - 1):
+        for x in range(1, width - 1):
+            i = y * stride + x * 3
+            if not different(reference, asset, i, i):
+                continue
+            # A nearby matching sample can explain edge shifts or JPEG antialiasing.
+            if (all(different(reference, asset, i, i + off) for off in neighbors) or
+                    all(different(asset, reference, i, i + off) for off in neighbors)):
+                # Overlap the windows so a changed glyph straddling a tile boundary
+                # contributes to one complete measurement.
+                left, top = x // 6 * 6, y // 6 * 6
+                for x0 in range(max(0, left - 6), left + 1, 6):
+                    for y0 in range(max(0, top - 6), top + 1, 6):
+                        tiles[(x0, y0)] += 1
+    if tiles:
+        tile = max(tiles, key=tiles.get)
+        evidence.update(worst_tile_origin=tile, different_pixels_in_tile=tiles[tile])
+    return evidence
+
+
 def compare_image(page, rect, asset_path) -> dict:
     """Compare an unrotated source region with the asset as displayed, including PDF rotation."""
-    details = {"profile": "static-rgb-160-v1"}
+    details = {"profile": "static-rgb-detail-v2"}
 
     def result(status, reason):
         return {"status": status, "details": dict(details, reason=reason)}
@@ -255,12 +339,14 @@ def compare_image(page, rect, asset_path) -> dict:
         if (area.is_empty or area.is_infinite
                 or not unrotated_bounds(page).contains(area)):
             return result("review", "invalid_source_region")
-        displayed = area * page.rotation_matrix
+        displayed = area * display_matrix(page)
         details.update(page=page.number + 1, rect=list(area), rotation=page.rotation)
         path = Path(asset_path)
         fmt = static_format(path)
         if fmt is None:
             return result("review", "unsupported_asset")
+        if fmt == "png-uncertain-orientation":
+            return result("review", "unsupported_png_orientation")
         with fitz.open(path) as asset:
             if len(asset) != 1 or asset.metadata.get("format") != "Image":
                 return result("review", "unsupported_asset")
@@ -276,10 +362,17 @@ def compare_image(page, rect, asset_path) -> dict:
             info = asset_page.get_image_info()
             if len(info) != 1 or info[0]["colorspace"] not in (1, 3):
                 return result("review", "unsupported_asset")
-            if min(info[0]["width"], info[0]["height"]) < 4:
+            native_width, native_height = info[0]["width"], info[0]["height"]
+            # CSS embeds use intrinsic pixel proportions. Image-document dimensions can
+            # instead reflect unequal horizontal/vertical printer DPI. Its transform also
+            # tells us when MuPDF exchanges the pixel axes for JPEG EXIF orientation.
+            if abs(info[0]["transform"][1]) > abs(info[0]["transform"][0]):
+                native_width, native_height = native_height, native_width
+            details["oriented_pixel_size"] = [native_width, native_height]
+            if min(native_width, native_height) < 4:
                 return result("review", "insufficient_resolution")
             aspect_error = abs(math.log((displayed.width / displayed.height) /
-                                        (abox.width / abox.height)))
+                                        (native_width / native_height)))
             details["aspect_log_error"] = round(aspect_error, 4)
             reference = profile_pixels(page, displayed, w, h)
             sample = profile_pixels(asset_page, abox, w, h)
@@ -305,6 +398,24 @@ def compare_image(page, rect, asset_path) -> dict:
                 next_score = min(s["relative_error"] for k, s in scores.items() if k != best)
                 if best != "normal" or next_score - error < 0.045:
                     return result("review", "orientation_ambiguous")
+                # A changed caption or removed axis label may occupy only a few pixels
+                # in the thumbnail. Recheck a potential pass at the available resolution.
+                edge = min(640, max(native_width, native_height))
+                if edge > PROFILE_EDGE:
+                    scale = edge / max(displayed.width, displayed.height)
+                    dw, dh = round(displayed.width * scale), round(displayed.height * scale)
+                    # Sample the source at the publication's native density before reducing
+                    # it. Cap the intermediate raster for large photographs.
+                    density = min(1, 1280 / max(native_width, native_height))
+                    render_size = round(native_width * density), round(native_height * density)
+                    fine = local_detail(profile_pixels(page, displayed, dw, dh, render_size),
+                                        profile_pixels(asset_page, abox, dw, dh, render_size), dw, dh)
+                    details["local_detail"] = fine
+                    count = fine["different_pixels_in_tile"]
+                    if count >= 72:
+                        return result("fail", "local_rendered_mismatch")
+                    if count >= 20:
+                        return result("review", "local_detail_difference")
                 return result("pass", "matches_displayed_region")
             if error > 0.36 or worst_tile > 44:
                 return result("fail", "rendered_mismatch")

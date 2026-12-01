@@ -191,6 +191,8 @@ Claude Code profile validation checks:
 - the synthetic regression corpus matches expected Markdown snapshots before a
   MarkItDown upgrade is published;
 - the generated audit bundle regression verifies PDF page/image/link evidence;
+- the release gate checks the compatibility metadata reader with both current and legacy packages;
+- the book runtime checks source PDF geometry and image comparisons. When Pandoc is on `PATH`, the gate also checks rendered Markdown and the complete illustrated-book workflow. Without Pandoc it reports which checks were skipped. The [illustrated PDF profile](../skills/doc-to-md/references/illustrated-library-pdf.md) includes the standalone test command.
 - the generated EPUB bundle regression verifies LLM entrypoints, chapter split,
   asset routing, links, footnotes, complex table audit, SVG, MathML, and nested
   asset paths;

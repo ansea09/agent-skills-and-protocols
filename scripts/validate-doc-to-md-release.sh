@@ -226,6 +226,7 @@ if [ ! -f "$repo_root/plugins/doc-to-md/.codex-plugin/plugin.json" ]; then
   failed=1
 fi
 "$repo_root/scripts/validate-doc-to-md-compatibility.py" "$staged_skill" || failed=1
+python3 "$repo_root/scripts/test-doc-to-md-compatibility.py" || failed=1
 
 if [ "$failed" -eq 0 ]; then
   setup_runtime core "$core_venv" "$staged_skill/requirements-core.txt" || failed=1
@@ -341,6 +342,12 @@ if [ "$failed" -eq 0 ]; then
   run_core "$staged_skill/scripts/regression_corpus.py" || failed=1
   run_core_epub "$staged_skill/scripts/epub_bundle_regression.py" || failed=1
   run_core_book "$staged_skill/scripts/audit_bundle_regression.py" || failed=1
+  if command -v pandoc >/dev/null 2>&1; then
+    run_core_book "$book_python" -B -m unittest discover -s "$staged_skill/tests" -p 'library_pdf*regression.py' || failed=1
+  else
+    run_core_book "$book_python" -B "$staged_skill/tests/library_pdf_source_regression.py" || failed=1
+    echo "SKIP: rendered library PDF checks need Pandoc; source PDF checks ran" >&2
+  fi
 
   validate_doctor_json \
     "$staged_skill/schemas/mdown-doctor.schema.json" \
