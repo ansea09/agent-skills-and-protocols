@@ -1,0 +1,70 @@
+#!/usr/bin/env sh
+set -eu
+
+usage() {
+  printf '%s\n' 'Usage: codex-validate-skill --profile fpf|codex-quick --skill-dir /absolute/skill-directory'
+}
+
+fail() {
+  printf 'ERROR: %s\n' "$*" >&2
+  exit 2
+}
+
+absolute_path() {
+  case "$2" in
+    /*) ;;
+    *) fail "$1 must be an absolute path" ;;
+  esac
+}
+
+profile=""
+skill_dir=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --profile)
+      [ "$#" -ge 2 ] || fail '--profile requires a value'
+      profile="$2"
+      shift 2
+      ;;
+    --skill-dir)
+      [ "$#" -ge 2 ] || fail '--skill-dir requires a value'
+      skill_dir="$2"
+      shift 2
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *) fail "unknown argument: $1" ;;
+  esac
+done
+
+case "$profile" in
+  fpf|codex-quick) ;;
+  *) fail 'choose an explicit --profile fpf or codex-quick' ;;
+esac
+[ -n "$skill_dir" ] || fail '--skill-dir is required'
+absolute_path '--skill-dir' "$skill_dir"
+
+case "$profile" in
+  fpf)
+    validation_python="${CODEX_SKILL_VALIDATION_PYTHON:-$HOME/.local/share/codex-skill-validation/venv/bin/python}"
+    backend_dir="${CODEX_SKILL_VALIDATION_BACKEND_DIR:-$HOME/.local/libexec/codex-skill-validation/scripts}"
+    absolute_path 'CODEX_SKILL_VALIDATION_BACKEND_DIR' "$backend_dir"
+    validator="$backend_dir/validate-fpf-skill-format.py"
+    ;;
+  codex-quick)
+    validation_python="${CODEX_QUICK_VALIDATION_PYTHON:-/opt/anaconda3/bin/python}"
+    validator="${CODEX_QUICK_VALIDATOR:-$HOME/.codex/skills/.system/skill-creator/scripts/quick_validate.py}"
+    ;;
+esac
+absolute_path 'validation interpreter' "$validation_python"
+absolute_path 'validator' "$validator"
+[ -x "$validation_python" ] || fail "validation interpreter unavailable: $validation_python; no installation or fallback performed"
+[ -r "$validator" ] || fail "validator unavailable: $validator; no installation or fallback performed"
+
+printf 'VALIDATION_PROFILE=%s\nVALIDATION_SKILL_DIR=%s\nVALIDATION_BACKEND=%s\n' "$profile" "$skill_dir" "$validator"
+if [ "$profile" = fpf ]; then
+  exec "$validation_python" -B "$validator" --skill-dir "$skill_dir"
+fi
+exec "$validation_python" -B "$validator" "$skill_dir"

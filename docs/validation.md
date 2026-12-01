@@ -50,6 +50,58 @@ backend dependencies and platform artifacts are not fully locked, so this is
 not a byte-reproducible build claim. Installation needs Git/network; validation
 after installation is local.
 
+### Validate one selected skill
+
+Use an explicit profile when checking a single installed or staged skill.
+`fpf` checks Agent Skills frontmatter with the pinned reference library and
+retains the bundled validator's unfinished-authoring checks: a description
+starting with `[TODO:` or a standalone TODO indented by up to three spaces
+outside a fenced example fails. An absent `compatibility`
+field is allowed; when present, it must be a string of 1–500 characters. The
+adapter checks YAML scalar types because the reference parser alone treats
+plain numbers as strings. `codex-quick` runs the unchanged bundled validator,
+whose accepted fields remain narrower.
+
+After the local command and its runtime have been installed separately:
+
+```bash
+codex-validate-skill --profile fpf --skill-dir "$HOME/.codex/skills/fpf-work-guide"
+codex-validate-skill --profile codex-quick --skill-dir /absolute/path/to/ordinary-skill
+```
+
+Both arguments are required, and the skill directory must be absolute. The
+command prints the selected profile and validator and reads the requested skill
+without changing it. The FPF backend returns `0` for success, `1` for invalid
+content, or `2` for an invocation or tooling error. The dispatcher also uses
+`2` for its own argument and missing-tool checks; `codex-quick` otherwise
+preserves the bundled validator's exit status. It never installs dependencies or
+falls back to another profile. A valid format does not establish that the
+host selects the skill or that its runtime behavior is correct.
+
+The source entrypoint is `scripts/codex-validate-skill`. Its default FPF
+interpreter is `$HOME/.local/share/codex-skill-validation/venv/bin/python`;
+the backend `validate-fpf-skill-format.py` and
+`requirements-skill-validation.txt` must be installed together in
+`$HOME/.local/libexec/codex-skill-validation/scripts/`. This layout does not
+depend on a development worktree. The quick profile uses
+`/opt/anaconda3/bin/python` and
+`$HOME/.codex/skills/.system/skill-creator/scripts/quick_validate.py`.
+Deliberate test or deployment overrides are `CODEX_SKILL_VALIDATION_PYTHON`,
+`CODEX_SKILL_VALIDATION_BACKEND_DIR`, `CODEX_QUICK_VALIDATION_PYTHON`, and
+`CODEX_QUICK_VALIDATOR`; each supplied value must be absolute.
+
+For a direct source check, pass the same exact directory to the backend:
+
+```bash
+"$VALIDATION_PYTHON" -B scripts/validate-fpf-skill-format.py --skill-dir /absolute/path/to/skill
+"$VALIDATION_PYTHON" -B scripts/test-skill-validation.py --results /absolute/path/to/validation-results.json
+```
+
+Omitting `--skill-dir` from the backend preserves the three-copy release
+check above. The regression runner uses temporary fixtures and the existing
+interpreters; it checks format boundaries, TODO fence behavior, explicit
+dispatch, missing or mismatched tooling, and unchanged inputs/system tooling.
+
 The protocol artifact check uses Python 3.9+ standard library, already used by
 repository validation, not a new skill runtime dependency. It checks required
 files, the declared protocol revision, plain protocol path scalars in this

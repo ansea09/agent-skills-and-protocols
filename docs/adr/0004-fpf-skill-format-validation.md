@@ -38,3 +38,19 @@ when specification changes warrant it and rerun the fixtures.
 
 Personal checkout selection and documentation baseline approval are local
 maintenance infrastructure, not part of the public skill runtime contract.
+
+## Local Validation Entrypoint, 2026-12-01
+
+Accepted locally: add an explicitly selected single-skill check alongside the
+existing three-copy release check. The owned `codex-validate-skill` dispatcher
+requires a profile and an absolute skill directory. Profile `fpf` invokes the
+pinned backend from a stable installation directory; profile `codex-quick`
+invokes the unchanged bundled validator. Neither profile installs tooling or
+falls back when its selected runtime is unavailable.
+
+The FPF adapter rejects empty or non-string compatibility values, which the
+reference implementation does not fully reject, and retains the generic
+validator's TODO checks with the same fenced-example handling. These local
+checks supplement the pinned library; they do not enlarge its evidence claim.
+The [single-skill instructions](../validation.md#validate-one-selected-skill)
+describe the installation boundary and regression command.
