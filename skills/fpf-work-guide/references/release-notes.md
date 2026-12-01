@@ -1,5 +1,22 @@
 # FPF Work Guide Release Notes
 
+## Unreleased - Current Suite Layout and Method-development Routes
+
+- Support the reviewed `DPFs/Engineering DPF Suite` layout with five Engineering
+  DPFs, same-commit Core, usage guide and navigation/licence entrypoints. Preserve
+  upstream paths; the snapshot is an Engineering subset, not the whole Library.
+- Replace the mandatory standalone Method Engineering filename in this layout
+  with the explicit current Reference routes in Core. Keep specialist MMP/RMP
+  contributions separate and obtain them only when the selected work needs them.
+- Read the usage guide and relevant complete method bodies. The structural check
+  of seventeen Core body addresses does not require reading all of them per task
+  or establish semantic equivalence of every former ME contribution.
+- Retain the legacy root layout and its Method Engineering document for old
+  snapshots and historical requests. Never graft legacy material into a new
+  commit or treat a failed update as a successful source refresh.
+- Canonical, plugin-bundled and installed reader copies are synchronized locally.
+  This entry does not claim publication or installation of a public scheduler.
+
 ## Unreleased - Persistent Engineering Suite Cache
 
 - Add `engineering_suite_cache_root` with precedence over the temporary loader.

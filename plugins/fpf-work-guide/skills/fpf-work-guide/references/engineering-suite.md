@@ -16,10 +16,10 @@ the last external refresh failed or the cache is older than six hours.
    `OWNER=codex-fpf-engineering-suite-v1`. Reject symlink roots, pointers or
    entrypoints that escape the root. Parse env files as data, never source them.
 2. Read current.env once and require a 40-character lowercase hexadecimal
-   DPF_SUITE_COMMIT. Resolve snapshots/<commit> once for this task. Require
-   the Suite README, Suite Reference, Method Engineering, sibling FPF-Spec.md
-   and LICENSE as in the temporary mode's validation contract.
-3. Read the index, then relevant bodies from that snapshot. Record the commit
+   DPF_SUITE_COMMIT. Resolve snapshots/<commit> once for this task. Validate
+   one of the explicit layouts below; do not guess a missing replacement file.
+3. Read the usage guide when required by the selected layout, then the index
+   and relevant bodies from that snapshot. Record the commit, layout
    and DPF_SUITE_VERIFIED_AT. Read last-attempt.env separately: a newer attempt
    or a successful process exit does not mean a newer source edition.
 4. Describe the result as the current cached copy. A failed refresh with a valid
@@ -56,12 +56,9 @@ is configured. These release rules never apply to the persistent cache.
    hexadecimal `DPF_SUITE_COMMIT`. Retain these values for this task. Do not save
    temporary paths in global settings or reuse another task's lease.
 3. Read `<root>/current.env` as data and confirm its commit agrees. Resolve
-   `<root>/snapshots/<commit>` once; reject symlink escapes. Required files are
-   `Engineering DPF Suite/README.md`, `ENGINEERING-DPF-SUITE-REFERENCE.md` and
-   `METHOD-ENGINEERING-PRINCIPLES-FRAMEWORK.md` inside that Suite directory,
-   plus sibling `FPF-Spec.md` and `LICENSE`. Missing layout needs review, not
-   guessed replacement paths. Record verification time and document edition.
-4. Read the index, choose by the working question, then read relevant full
+   `<root>/snapshots/<commit>` once; reject symlink escapes. Validate one of the
+   explicit layouts below. Record verification time, layout and document edition.
+4. Read the applicable usage guide and index, choose by the working question, then read relevant full
    bodies. Reuse this exact snapshot within the task, not one download per pattern.
    Follow useful result dependencies only. Reject absolute paths, `..` and
    symlink escapes from source metadata. Resolve sibling Core through this fixed
@@ -80,6 +77,68 @@ The download is temporary source acquisition, not installation of a framework
 or an agent. Cleanup is an explicit task step, not a guaranteed crash handler
 or age-based deletion daemon. Release removes local inputs, not remote history
 or authored DPFs. After release another task needs network access again.
+
+## Validated Snapshot Layouts
+
+Keep the upstream paths inside each immutable commit snapshot. All files used
+from a snapshot must belong to that commit. The layout identifiers below are
+local reader/writer contract versions, not upstream publication editions.
+If `DPF_SUITE_LAYOUT` is present, it must agree with the actual layout; an old
+pointer without the field may be validated from its files. An incomplete new
+layout must not silently select a coexisting legacy directory.
+
+### Current: `dpf-root-core-methods-v2`
+
+Suite is at `DPFs/Engineering DPF Suite/`, with these seven nonempty files:
+
+- `README.md`
+- `ENGINEERING-DPF-SUITE-REFERENCE.md`
+- `SYSTEMS-ENGINEERING-PRINCIPLES-FRAMEWORK.md` (SYSE)
+- `MAINTENANCE-ENGINEERING-PRINCIPLES-FRAMEWORK.md` (MNT)
+- `KNOWLEDGE-CORPUS-ACCESS-ENGINEERING-PRINCIPLES-FRAMEWORK.md` (KCAE)
+- `SEMANTIC-INTEGRATION-ENGINEERING-PRINCIPLES-FRAMEWORK.md` (SIE)
+- `CONTROL-ARCHITECTURE-DESIGN-PRINCIPLES-FRAMEWORK.md` (CAD)
+
+At the snapshot root require `FPF-Spec.md`, `USING-FPF.md`,
+`FPF-LIBRARY-REFERENCE.md`, `Readme.md`, `LICENSE`, `LICENSING.md` and
+`DPFs/README.md`. Core is two levels above Suite; preserve `../../FPF-Spec.md`
+links rather than flattening the directory or borrowing a different Core edition.
+
+The reviewed Method-development routes must have bodies in same-commit Core:
+`C.39.MF`, `C.39.RQ`, `C.39.RP`, `C.39.MC`, `A.3.1.DR`, `A.3.1.WT`,
+`A.3.1.CC`, `A.3.1.FT`, `A.3.2.DE`, `C.37.MP`, `C.37.CF`, `A.15.8.MS`,
+`C.11.MV`, `F.0.2.MA`, `F.0.2.RC`, `E.8.ML`, and `E.4.CM` including
+`E.4.CM:4.8`. A catalogue mention alone is not a body. Structural presence is
+not proof that a method applies or that its use succeeded.
+
+Read `USING-FPF.md` before applying Library methods; reuse a prior reading only
+under its stated unchanged-use conditions. The Library Reference and catalogue
+are navigation inputs: read the relevant sections, not the entire Library by
+default. Read selected full method bodies, their conditions, status and relevant
+continuation. Do not read all seventeen bodies merely to perform a layout check.
+
+This is an Engineering subset, not a complete Library mirror. Other Suites and
+specialist suppliers such as Mathematical Modeling (`MMP`) or Research Method
+Practice (`RMP`) are not implied present. If a selected result needs them, obtain
+the named supplier at a stated edition through an authorized source, or report
+the scoped gap. A missing relative target does not authorize following arbitrary
+paths or substituting an old source without disclosure.
+
+### Legacy: `root-method-engineering-v1`
+
+Older snapshots retain `Engineering DPF Suite/README.md`,
+`ENGINEERING-DPF-SUITE-REFERENCE.md` and
+`METHOD-ENGINEERING-PRINCIPLES-FRAMEWORK.md` inside that directory, with
+`FPF-Spec.md` and `LICENSE` at the snapshot root. Use that edition's index and
+Method Engineering bodies. Keep it available to active readers and disclose
+its date; do not copy its Method Engineering file into a current snapshot.
+
+The current contract was reviewed against upstream commit
+`9d38fbfe4ce5b72d8fe05e839cbca0025a5b31cf`: Engineering README, Reference
+sections 1.7 and 25.4–25.5, and Library Reference section 3. Upstream commit
+`3329dd5fba5e27150069cefad9ecb534097a28c5` reorganized the Library and removed
+the standalone Method Engineering file. This is a reviewed route change, not
+an inference that every former ME contribution is equivalent to Core.
 
 ## Host-Authorized Acquisition
 
@@ -137,8 +196,14 @@ work or silently substitute a different source.
 
 ## Reasoning And Source Boundary
 
-For DPF authoring inspect Method Engineering's production description and the
-relevant ME.4/ME.21/ME.23/ME.24 bodies, not an automatic four-stage pipeline.
+For a current snapshot use Engineering Reference's working-question routes.
+The former entry routes ME.4, ME.21, ME.23 and ME.24 now lead respectively to
+`A.3.1.DR`, `F.0.2.MA`, `E.8.ML` and `F.0.2.RC` in same-commit Core. This
+maps these contributions; it does not claim whole-document equivalence.
+For source-grounded production of connected pattern-language knowledge, inspect
+`E.4.CM:4.8` and the bodies the work actually needs. Do not impose that optional
+representation or an automatic four-stage pipeline on every DPF task.
+For a legacy snapshot retain its production account and relevant ME bodies.
 Separate source conditions from synthesis and observed practice from claimed
 Methods. Topic correspondence alone does not establish source coverage.
 

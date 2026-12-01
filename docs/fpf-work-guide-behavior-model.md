@@ -77,7 +77,7 @@ Architecture.
 | `SubstantiveTaskAdmitted` | The admitted task requires FPF-backed substantive work. | Task classification. | `admitted -> substantive` |
 | `FpfGateRequested` | The agent invokes the refresh gate. | `SubstantiveTaskAdmitted`. | `substantive -> gate-running` |
 | `FpfGateCompleted` | The gate returned a usable fresh or cached context. | `RunFpfRefreshGate`. | `gate-running -> context-usable` |
-| `FpfChunksMarkedStale` | Chunk source commit differs from `FPF_SPEC_COMMIT`. | Chunk source commit validation. | `context-usable -> full-spec-first` |
+| `FpfChunksMarkedStale` | Chunk source commit differs from `FPF_SPEC_SOURCE_COMMIT`. | Chunk source commit validation. | `context-usable -> full-spec-first` |
 | `FpfGateBlocked` | The gate cannot provide a safe FPF context. | `RunFpfRefreshGate`. | `gate-running -> blocked` |
 | `FpfBackedWorkStarted` | The agent starts the substantive answer or work using the allowed context. | `UseFpfContext`. | `context-usable -> work-running` |
 
