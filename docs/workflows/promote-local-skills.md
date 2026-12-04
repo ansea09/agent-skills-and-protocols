@@ -75,7 +75,7 @@ scripts/validate-doc-to-md-release.sh
 ```
 
 This is stricter than structural validation. It requires installed, staged, and
-plugin copies to match, checks compatibility frontmatter against the support
+plugin copies to match, checks the linked compatibility summary against the support
 matrix, reads `mdown-doctor --json`, and runs the synthetic regression corpus.
 
 6. Review the diff:

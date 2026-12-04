@@ -1,31 +1,8 @@
 ---
 name: doc-to-md
-description: Public core for converting trusted local documents and data files to Markdown using the installed Microsoft MarkItDown wrapper, with reusable workflow profiles for standard local documents, EPUB LLM-analysis bundles, and textbook-like PDF audit/OCR. Use when Codex is asked to convert, extract, ingest, normalize, or preview content from local PDF, Word, Excel, PowerPoint, EPUB, HTML, CSV, JSON, XML, ZIP, or similar files as Markdown; when the user mentions MarkItDown; when converting EPUB textbooks for LLM analysis; when converting textbook-like PDFs with images or links; when OCR may be needed; or when a clean Markdown intermediate is useful before analysis.
-compatibility:
-  primary_runtime: "Codex on macOS arm64"
-  supported_runtimes:
-    - "Codex on Intel macOS"
-  candidate_runtimes:
-    - "WSL on Windows"
-  experimental_runtimes:
-    - "Claude Code on macOS when DOC_TO_MD_SKILL_DIR, DOC_TO_MD_BIN_DIR, and DOC_TO_MD_TOOLS_DIR are configured by install.sh or environment"
-  unsupported_runtimes:
-    - "native Windows PowerShell/CMD"
-  required_commands:
-    - "bash"
-    - "python3"
-    - "perl"
-    - "standard Unix utilities"
-  optional_commands:
-    - "tesseract for OCR"
-    - "Ghostscript or pypdfium2-backed OCRmyPDF rasterization path"
-  runtime_requirement: "Run scripts/install.sh to build local runtimes; optional book/OCR runtimes are explicit."
-  python_profile_policy: "Hash-locked support is exact by OS version, architecture, and Python minor version; macos-arm64-py313 requires macOS 14 or newer, and unlisted profiles are candidate until validated."
-  hash_profiles:
-    - "macos-arm64-py313: core, book, OCR"
-    - "macos-intel-py312: core, book"
-  trust_boundary: "Trusted local files by default; hosted untrusted ingestion requires extra sandboxing."
-  canonical_reference: "references/support-matrix.md"
+description: Public core for converting trusted local documents and data files to Markdown using the installed Microsoft MarkItDown wrapper, with reusable workflow profiles for standard local documents, EPUB LLM-analysis bundles, textbook-like PDF audit/OCR, and faithful reading copies of illustrated PDFs for a library. Use when Codex is asked to convert, extract, ingest, normalize, or preview content from local PDF, Word, Excel, PowerPoint, EPUB, HTML, CSV, JSON, XML, ZIP, or similar files as Markdown; when the user mentions MarkItDown; when converting EPUB textbooks for LLM analysis; when converting textbook-like PDFs with images or links; when OCR may be needed; or when a clean Markdown intermediate is useful before analysis.
+metadata:
+  compatibility: references/compatibility.json
 ---
 
 # Doc To Md
@@ -95,6 +72,7 @@ Choose the route before running commands. If the case is ambiguous, read
 
 | Situation | Default action | Canonical detail |
 | --- | --- | --- |
+| Illustrated PDF requested as a reusable library transcript; captions, paired examples or screenshots carry meaning | Start with the audit bundle, reconstruct the reading order, then verify the rendered bundle against the source | [Illustrated library PDF](references/illustrated-library-pdf.md) |
 | Trusted local DOCX, PPTX, XLS/XLSX, simple EPUB, HTML, CSV, JSON, XML, text-like file, ZIP, or born-digital PDF | `mdown input-file -o output-file.md` | `references/workflow-profiles.md` |
 | Trusted local EPUB textbook where LLM analysis needs chapters, assets, links, footnotes, and audit evidence | `mdown-epub source.epub -o source-epub-bundle` | `references/epub-bundle.md` |
 | Textbook-like PDF, image-heavy PDF, link-sensitive PDF, formula/table-heavy PDF, or uncertain PDF quality | `mdown-book source.pdf -o source-audit-bundle` | `references/audit-bundle.md` |

@@ -177,9 +177,9 @@ The validation checks:
   metadata entrypoints: `docs/`, `claude-code/`, `protocols/`, `README.md`,
   `README.ru.md`, `skills-index.md`, `registry.yaml`, and
   `.agents/plugins/marketplace.json`;
-- `doc-to-md` frontmatter compatibility matches
-  `skills/doc-to-md/references/support-matrix.md`;
-- `doc-to-md` frontmatter hash profiles are documented in
+- `doc-to-md` links its machine-readable summary through `metadata.compatibility`.
+  The summary matches `skills/doc-to-md/references/support-matrix.md`.
+- Hash profiles from the summary are documented in
   `skills/doc-to-md/references/python-profiles.md` and have matching
   `requirements-*.hashes.txt` files.
 
@@ -251,6 +251,8 @@ Claude Code profile validation checks:
 - the synthetic regression corpus matches expected Markdown snapshots before a
   MarkItDown upgrade is published;
 - the generated audit bundle regression verifies PDF page/image/link evidence;
+- the release gate checks the compatibility metadata reader with both current and legacy packages;
+- the book runtime checks source PDF geometry and image comparisons. When Pandoc is on `PATH`, the gate also checks rendered Markdown and the complete illustrated-book workflow. Without Pandoc it reports which checks were skipped. The [illustrated PDF profile](../skills/doc-to-md/references/illustrated-library-pdf.md) includes the standalone test command.
 - the generated EPUB bundle regression verifies LLM entrypoints, chapter split,
   asset routing, links, footnotes, complex table audit, SVG, MathML, and nested
   asset paths;
@@ -270,7 +272,7 @@ Manual review checklist:
 - `fpf-work-guide` behavior docs define `substantive task`, non-substantive interactions, and the agent-side task-admission start event with examples.
 - `doc-to-md` has a staged `README.md` covering install targets, workflow profiles, audit/OCR paths, diagnostics, release notes, and publication boundaries.
 - `doc-to-md` documentation describes one public skill with reusable workflow profiles, not a required `doc-to-md-private` companion skill.
-- `doc-to-md` frontmatter contains a short `compatibility` summary aligned with `references/support-matrix.md`.
+- `doc-to-md` frontmatter points to `references/compatibility.json` through `metadata.compatibility`. Its contents match `references/support-matrix.md`.
 - `doc-to-md` Python minor-version claims are profile-specific and documented in `references/python-profiles.md`; unlisted Python minors stay candidate/unverified.
 - `doc-to-md` keeps personal OCR language preferences and local defaults in private local policy files, outside staged skill and plugin artifacts.
 - `doc-to-md` plugin copy is synchronized with `skills/doc-to-md/`, including reference files such as `workflow-profiles.md` and `local-policy-migration.md`.
