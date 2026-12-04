@@ -26,6 +26,8 @@ Canonical detail sources:
   source and non-public observation log; read before selecting the registry.
 - `references/engineering-suite.md` - persistent-cache or temporary Engineering
   DPF Suite sources; read when using domain DPFs or developing a user's DPF.
+- `references/dpf-development.md` - shared development and revision procedure;
+  read for a substantive DPF change or a source-to-DPF review, not ordinary use.
 - `references/source-selection.md` - source selection for FPF-backed answers.
 - `references/release-notes.md` - user-visible release changes, migration notes,
   validation evidence, and publication boundaries.
@@ -231,6 +233,22 @@ never transfer a condition between sources merely because it seems natural.
 SC-01 remains open-monitoring. Log detected material cases only to an explicitly
 authorized non-public destination; no all-clear badge or background monitoring
 is implied. Put decision-relevant uncertainty in the answer itself.
+
+## Develop Or Revise A DPF
+
+For creation, substantive revision or review of a DPF, including a proposal to
+transfer material from new sources, read [the shared development procedure](references/dpf-development.md).
+Use it within the selected response protocol, not as another mandatory full pass.
+The domain skill supplies the source package, relevant constraints, source maps
+and behavioral cases. Preserve the requested breadth of a full audit or reading.
+An ordinary application, factual lookup or typographical correction does not
+activate this route. Review alone does not authorize edits or installation.
+
+Keep the procedure in this package; domain skills reference the installed
+`fpf-work-guide` by its discovered skill location rather than copying the rules
+or assuming the two source repositories share a parent directory. Report an
+unavailable dependency and retain independent useful work without claiming
+completion under the missing procedure.
 
 ## How To Use FPF Chunks
 
