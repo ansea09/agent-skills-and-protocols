@@ -135,6 +135,16 @@ For material paraphrase, condition mapping or synthesis, read
 preserve unknowns. SC-01 remains open-monitoring; record detected material cases
 only to an authorized non-public log. No scheduler or all-clear badge is implied.
 
+## Develop Or Revise A DPF
+
+For creation, substantive revision or review of a DPF, including a proposal to
+transfer material from new sources, read [the shared development procedure](references/dpf-development.md)
+from this installed skill directory. Use it within the selected response
+protocol, not as another full pass. The domain skill supplies its source
+package, constraints, source maps and behavioral cases. Ordinary application,
+a factual lookup or a typographical correction does not activate this route.
+Review alone does not authorize edits, installation or publication.
+
 ## How To Use FPF Chunks
 
 Use `references/chunk-lookup.md` as the canonical chunk lookup procedure. Use
