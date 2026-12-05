@@ -1,0 +1,43 @@
+# Layer 4 — Portable Deterministic Git Hooks
+
+This directory provides the public, zero-dependency (Python 3.9+ standard library) reference implementation of **Layer 4** from the [Four-Layer Agent Governance Information Architecture](../../docs/agent-governance-information-architecture.md) and [Git Branch and Worktree Policy v2.1](../../docs/policies/git-branch-and-worktree-policy.md).
+
+## What Is Included
+
+| File | Purpose |
+| --- | --- |
+| [`git_worktree_guard.py`](git_worktree_guard.py) | Standalone `PreToolUse` / `PostToolUse` / `UserPromptSubmit` hook supporting **both Antigravity and Codex** JSON payloads. |
+| [`test_git_worktree_guard.py`](test_git_worktree_guard.py) | Unit test suite covering Antigravity & Codex modes, overrides, SQLite privacy, and fail-closed error handling. |
+| [`hooks.antigravity.example.json`](hooks.antigravity.example.json) | Example Antigravity `hooks.json` entry. |
+| [`hooks.codex.example.json`](hooks.codex.example.json) | Example Codex `hooks.json` entries (`UserPromptSubmit`, `PreToolUse`, `PostToolUse`). |
+| [`git-hooks/pre-commit.sample`](git-hooks/pre-commit.sample) | Fail-closed (`H1`) local Git `pre-commit` hook template. |
+| [`git-hooks/pre-push.sample`](git-hooks/pre-push.sample) | Fail-closed (`H1`) local Git `pre-push` hook template (preserving `git lfs pre-push`). |
+
+## Enforced Guardrails
+
+1. **`[GIT-WORKTREE]` (`2A-baseline`):** Before the first file edit in a Git repository (`edit_file`/`write_file` in Antigravity, `apply_patch` in Codex), blocks edits if the repository is on a protected branch (`main`, `master`, `trunk`, `release`, `production`), in `detached HEAD`, or already has uncommitted changes. Once the repository passes clean-tree admission (or `START_WORK_STATUS=ready` is observed), subsequent edits in the same session and branch proceed without friction. Non-Git directories, Antigravity `artifactDirectoryPath`, and `GIT_GUARD_EXEMPT_REPOS` are exempt.
+2. **`[GIT-ATTR]`:** Blocks `git commit` commands missing the required `Co-Authored-By` trailer (supports `--trailer`, `-m`, `-F`, `-F -` heredocs, chained commands, and exempts `--amend --no-edit` and `--dry-run`).
+3. **`[SANDBOX-WT]` (`P1`):** Blocks `git worktree prune` inside a filesystem sandbox (where external worktrees appear `prunable`), unless `--dry-run` / `-n` is passed or sandbox escalation (`BypassSandbox: true` / `sandbox_permissions: "require_escalated"`) is used.
+4. **Fail-Closed Local Git Hooks (`H1`):** `git-hooks/pre-commit.sample` and `git-hooks/pre-push.sample` exit `1` instead of silently succeeding (`exit 0`) when the configured policy checker is not executable in the current environment.
+
+## Per-Turn User Overrides & Environment Toggles
+
+| Control | Scope | Effect |
+| --- | --- | --- |
+| `[allow-main-edit]` / `прямо в main` | Current turn | Allow editing on a protected branch or `detached HEAD` |
+| `[allow-dirty]` / `разреши грязное дерево` | Current turn | Allow editing in a pre-existing dirty worktree |
+| `[no-trailer]` / `без трейлера` | Current turn | Skip `Co-Authored-By` check for this turn |
+| `[allow-prune]` / `разреши worktree prune` | Current turn | Allow `git worktree prune` in sandbox for this turn |
+| `GIT_GUARD_TRAILER` | Env | Override required trailer line (defaults to Antigravity or Codex trailer by payload format) |
+| `GIT_GUARD_EXEMPT_REPOS` | Env | Path-separator-delimited list of repo roots exempt from `2A-baseline` |
+| `GIT_GUARD_STRICT_GIT=0` | Env | Disable `[GIT-WORKTREE]` check |
+| `GIT_GUARD_STRICT_COMMIT_TRAILER=0` | Env | Disable `[GIT-ATTR]` check |
+| `GIT_GUARD_ALLOW_PRUNE=1` | Env | Disable `[SANDBOX-WT]` check |
+| `GIT_GUARD_STATE_DIR` | Env | Directory for Codex SQLite state (stores SHA-256 digests and booleans only; no raw prompts or paths) |
+| `GIT_GUARD_DISABLED=1` | Env | Disable the entire hook |
+
+## Run Tests
+
+```bash
+python3 -B -m unittest governance/layer-4-hooks/test_git_worktree_guard.py -v
+```

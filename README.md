@@ -32,10 +32,12 @@ Full inventory: [`skills-index.md`](skills-index.md).
 
 ## Policies And Agent Governance
 
-Cross-agent operational policies and layered governance architecture:
+Cross-agent operational policies and the full **4-layer governance package** ([`governance/`](governance/README.md)):
 
-- [Git Branch and Worktree Policy v2.0](docs/policies/git-branch-and-worktree-policy.md) (RU) — trunk-based small batches, `git worktree` isolation boundaries, and three-tier post-merge cleanup.
-- [Four-Layer Agent Governance Information Architecture](docs/agent-governance-information-architecture.md) (RU) — how to separate canonical policies, always-on rules, on-demand skills, and deterministic hooks across Codex, Antigravity, and Claude Code.
+- **Layer 1 (Canonical Policies):** [Git Branch and Worktree Policy v2.1](docs/policies/git-branch-and-worktree-policy.md) (RU) and [Four-Layer Agent Governance Information Architecture v1.1](docs/agent-governance-information-architecture.md) (RU).
+- **Layer 2 (Always-On Rules):** portable templates in [`governance/layer-2-rules/`](governance/layer-2-rules/) (`AGENTS.git.md` for Codex, `antigravity-rules-git.md` for Antigravity).
+- **Layer 3 (On-Demand Skills):** [`skills/clean-worktree-guard/`](skills/clean-worktree-guard/) and [`plugins/clean-worktree-guard/`](plugins/clean-worktree-guard/).
+- **Layer 4 (Deterministic Hooks):** portable `PreToolUse` / `PostToolUse` guard and fail-closed Git hooks in [`governance/layer-4-hooks/`](governance/layer-4-hooks/) (`git_worktree_guard.py`, `test_git_worktree_guard.py`, `pre-commit.sample`, `pre-push.sample`).
 - [FPF-Backed Response Protocols](protocols/README.md) — protocol definitions, classification, routing rules, checklists, and SOPs.
 - [Skill Artifact Model](docs/skill-artifact-model.md) — separation of staged source, plugins, runtimes, caches, and private local state.
 
@@ -173,6 +175,7 @@ For `doc-to-md` source or plugin release checks, also run the release gate descr
 | [`.agents/`](.agents/) | Repo-local Codex plugin marketplace metadata. |
 | [`claude-code/`](claude-code/) | Source-only Claude Code install profiles. |
 | [`docs/`](docs/README.md) | Documentation index: installation, policies, validation, artifact model, ADRs, process models, and workflows. |
+| [`governance/`](governance/README.md) | Public 4-layer governance package: Layer 2 always-on rule templates and Layer 4 portable deterministic Git hooks + tests. |
 | [`plugins/`](plugins/) | Codex plugin packages that bundle public skill source. |
 | [`protocols/`](protocols/README.md) | FPF-backed protocol definitions, routing rules, checklists, SOPs, and templates. |
 | [`scripts/`](scripts/) | Validation, promotion, drift-check, and release-gate scripts. |

@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+checker="${CLEAN_TREE_POLICY_CHECKER:-$HOME/.codex/tools/check-clean-tree-policy}"
+scope="${CLEAN_TREE_POLICY_SCOPE:-any}"
+
+if [ ! -x "$checker" ]; then
+  if [ "${CLEAN_TREE_POLICY_BYPASS:-0}" = "1" ]; then
+    echo "warning: clean tree policy checker is not executable ($checker), bypassed via CLEAN_TREE_POLICY_BYPASS=1" >&2
+  else
+    echo "error: clean tree policy checker is not executable: $checker" >&2
+    echo "error: pre-push failed closed (run outside sandbox, set CLEAN_TREE_POLICY_CHECKER, or use CLEAN_TREE_POLICY_BYPASS=1 only on explicit owner instruction)" >&2
+    exit 1
+  fi
+else
+  "$checker" --mode push --scope "$scope"
+fi
+
+# Uncomment if the repository uses Git LFS:
+# command -v git-lfs >/dev/null 2>&1 || {
+#   echo "error: this repository uses Git LFS, but git-lfs is not available" >&2
+#   exit 2
+# }
+# git lfs pre-push "$@"

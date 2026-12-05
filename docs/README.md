@@ -6,13 +6,14 @@ This index organizes all documents under `docs/` by reader role and task.
 
 - [Installing Skills (`install.md`)](install.md) — manual installation, target directories (`$HOME/.agents/skills`, `${CODEX_HOME}/skills`), WSL, PowerShell/CMD, and Claude Code notes.
 - [Prompt-First Plugin Installation for Non-Technical Users (`install-plugins-for-nontechnical-users.md`)](install-plugins-for-nontechnical-users.md) (RU) — copy-paste Codex prompt for guided plugin installation.
-- [Git Branch and Worktree Policy v2.0 (`policies/git-branch-and-worktree-policy.md`)](policies/git-branch-and-worktree-policy.md) (RU) — trunk-based small batches, `git worktree` isolation boundaries, three-tier post-merge cleanup, and backlog audit matrix.
+- [Git Branch and Worktree Policy v2.1 (`policies/git-branch-and-worktree-policy.md`)](policies/git-branch-and-worktree-policy.md) (RU) — trunk-based small batches, `git worktree` isolation boundaries, three-tier post-merge cleanup, output Git summary, and backlog audit matrix.
+- [Four-Layer Governance Package (`../governance/README.md`)](../governance/README.md) — portable Layer 2 always-on rule templates, Layer 3 `clean-worktree-guard`, and Layer 4 deterministic Git hooks + unit tests.
 - [Worked Protocol Examples (`examples.md`)](examples.md) — worked examples for `simple-medium` and `complex` protocol runs.
 
 ## 2. Architecture & Design Decisions
 
 - [Skill Artifact Model (`skill-artifact-model.md`)](skill-artifact-model.md) — typed artifact layers (`staged source -> plugin -> installed copy -> runtime -> cache/state`) and publication rules.
-- [Four-Layer Agent Governance Information Architecture (`agent-governance-information-architecture.md`)](agent-governance-information-architecture.md) (RU) — separating canonical policies, always-on rules, on-demand skills, and deterministic hooks across Codex, Antigravity, and Claude Code.
+- [Four-Layer Agent Governance Information Architecture v1.1 (`agent-governance-information-architecture.md`)](agent-governance-information-architecture.md) (RU) — separating canonical policies, always-on rules, on-demand skills, and deterministic hooks across Codex, Antigravity, and Claude Code.
 - [FPF Work Guide Behavior Model (`fpf-work-guide-behavior-model.md`)](fpf-work-guide-behavior-model.md) — public behavior model for task admission and refresh-gate events.
 
 ### Architecture Decision Records (`adr/`)

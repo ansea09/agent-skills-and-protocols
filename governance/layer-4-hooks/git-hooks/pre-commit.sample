@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+checker="${CLEAN_TREE_POLICY_CHECKER:-$HOME/.codex/tools/check-clean-tree-policy}"
+scope="${CLEAN_TREE_POLICY_SCOPE:-any}"
+
+if [ ! -x "$checker" ]; then
+  if [ "${CLEAN_TREE_POLICY_BYPASS:-0}" = "1" ]; then
+    echo "warning: clean tree policy checker is not executable ($checker), bypassed via CLEAN_TREE_POLICY_BYPASS=1" >&2
+    exit 0
+  fi
+  echo "error: clean tree policy checker is not executable: $checker" >&2
+  echo "error: pre-commit failed closed (run outside sandbox, set CLEAN_TREE_POLICY_CHECKER, or use CLEAN_TREE_POLICY_BYPASS=1 only on explicit owner instruction)" >&2
+  exit 1
+fi
+
+"$checker" --mode staged --scope "$scope"
