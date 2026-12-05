@@ -199,6 +199,41 @@ class AgentGitTests(unittest.TestCase):
         # Default check_prs=False preserves `не проверялось`
         self.assertEqual(lib.format_git_summary(repo, check_prs=False)["pr_status"], "не проверялось")
 
+    def test_doctor_checks_layer2_frontmatter(self) -> None:
+        fake_home = self.root / "doctor-home"
+        rules_dir = fake_home / ".gemini" / "config" / "plugins" / "codex-settings" / "rules"
+        rules_dir.mkdir(parents=True)
+        (rules_dir / "codex.md").write_text("---\ntrigger: always_on\n---\n# ok\n", encoding="utf-8")
+        (rules_dir / "git.md").write_text("# missing frontmatter\n", encoding="utf-8")
+
+        env = os.environ.copy()
+        env["HOME"] = str(fake_home)
+        r = subprocess.run(
+            [sys.executable, "-B", str(AGENT_GIT), "doctor", "--json", "--repo", str(self.root)],
+            capture_output=True,
+            text=True,
+            env=env,
+            check=False,
+        )
+        self.assertEqual(r.returncode, 1, msg=r.stdout + r.stderr)
+        data = json.loads(r.stdout)
+        by_name = {c["check"]: c for c in data["checks"]}
+        self.assertEqual(by_name["layer2_frontmatter:codex.md"]["status"], "pass")
+        self.assertEqual(by_name["layer2_frontmatter:git.md"]["status"], "fail")
+
+        # Fix git.md frontmatter -> pass
+        (rules_dir / "git.md").write_text("---\ntrigger: always_on\n---\n# fixed\n", encoding="utf-8")
+        r2 = subprocess.run(
+            [sys.executable, "-B", str(AGENT_GIT), "doctor", "--json", "--repo", str(self.root)],
+            capture_output=True,
+            text=True,
+            env=env,
+            check=False,
+        )
+        data2 = json.loads(r2.stdout)
+        by_name2 = {c["check"]: c for c in data2["checks"]}
+        self.assertEqual(by_name2["layer2_frontmatter:git.md"]["status"], "pass")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

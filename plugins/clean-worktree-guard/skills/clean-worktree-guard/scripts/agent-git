@@ -445,7 +445,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         else:
             add_check(f"git_config:{key}", "warn", f"expected {expected}, got `{val or 'unset'}`")
 
-    # 2. Layer 2 rule byte budget in Antigravity plugin if readable
+    # 2. Layer 2 rule byte budget & trigger frontmatter in Antigravity plugin if readable
     ag_rules_dir = Path.home() / ".gemini" / "config" / "plugins" / "codex-settings" / "rules"
     try:
         if ag_rules_dir.is_dir():
@@ -455,6 +455,40 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
                 if st == "pass" and sz >= int(lib.ANTIGRAVITY_RULE_BYTE_LIMIT * 0.85):
                     st = "warn"
                 add_check(f"layer2_size:{rf.name}", st, f"{sz}/{lib.ANTIGRAVITY_RULE_BYTE_LIMIT} bytes")
+
+                txt = rf.read_text(encoding="utf-8", errors="replace")
+                fm_lines = txt.splitlines()
+                fm_fields: dict[str, str] | None = None
+                if fm_lines and fm_lines[0].strip() == "---":
+                    end_idx = next((i for i in range(1, len(fm_lines)) if fm_lines[i].strip() == "---"), None)
+                    if end_idx is not None:
+                        fm_fields = {}
+                        for raw in fm_lines[1:end_idx]:
+                            s_line = raw.strip()
+                            if not s_line or s_line.startswith("#") or ":" not in s_line:
+                                continue
+                            k, v = s_line.split(":", 1)
+                            fm_fields[k.strip().lower()] = v.strip().strip("\"'")
+                if fm_fields is None:
+                    add_check(
+                        f"layer2_frontmatter:{rf.name}",
+                        "fail",
+                        "missing YAML frontmatter (Antigravity skips rules/*.md without trigger)",
+                    )
+                else:
+                    trig = fm_fields.get("trigger", "")
+                    if trig == "always_on":
+                        add_check(f"layer2_frontmatter:{rf.name}", "pass", "trigger=always_on")
+                    elif trig == "glob" and (fm_fields.get("globs") or fm_fields.get("glob")) and fm_fields.get("description"):
+                        add_check(f"layer2_frontmatter:{rf.name}", "pass", "trigger=glob (+description)")
+                    elif trig == "model_decision" and fm_fields.get("description"):
+                        add_check(f"layer2_frontmatter:{rf.name}", "pass", "trigger=model_decision (+description)")
+                    else:
+                        add_check(
+                            f"layer2_frontmatter:{rf.name}",
+                            "fail",
+                            f"invalid or incomplete trigger frontmatter (trigger={trig!r})",
+                        )
     except OSError as exc:
         add_check("layer2_size", "unknown", f"unreadable in current sandbox: {exc}")
 
