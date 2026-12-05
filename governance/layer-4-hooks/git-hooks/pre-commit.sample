@@ -5,11 +5,26 @@ checker="${CLEAN_TREE_POLICY_CHECKER:-$HOME/.codex/tools/check-clean-tree-policy
 scope="${CLEAN_TREE_POLICY_SCOPE:-any}"
 repo_root="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
 
-if [ -x "$checker" ]; then
+public_paths="${CLEAN_TREE_POLICY_CHECK_PUBLIC_PATHS:-}"
+if [ -z "$public_paths" ]; then
+  public_paths="$(git -C "$repo_root" config --bool --get hooks.checkPublicPaths 2>/dev/null || echo true)"
+fi
+
+case "$public_paths" in
+  false|FALSE|False|0|no|NO|No|off|OFF|Off)
+    check_public=0
+    ;;
+  *)
+    check_public=1
+    ;;
+esac
+
+if [ "$check_public" = "1" ] && [ -x "$checker" ]; then
   exec "$checker" --mode staged --scope "$scope"
 fi
 
-# Sandbox-safe built-in fallback: use bundled agent-git check-staged inside repo or installed plugin
+# Sandbox-safe built-in check (and private-repo mode when hooks.checkPublicPaths=false):
+# use bundled agent-git check-staged inside repo or installed plugin
 for candidate in \
   "$repo_root/skills/clean-worktree-guard/scripts/agent-git" \
   "$repo_root/scripts/agent-git" \
@@ -17,7 +32,11 @@ for candidate in \
   "$HOME/.local/bin/agent-git"
 do
   if [ -r "$candidate" ]; then
-    exec python3 -B "$candidate" check-staged --repo "$repo_root" --scope "$scope"
+    if [ "$check_public" = "0" ]; then
+      exec python3 -B "$candidate" check-staged --repo "$repo_root" --scope "$scope" --no-public-path-check
+    else
+      exec python3 -B "$candidate" check-staged --repo "$repo_root" --scope "$scope"
+    fi
   fi
 done
 

@@ -38,6 +38,7 @@ This directory provides the public, zero-dependency (Python 3.9+ standard librar
 | `GIT_GUARD_STRICT_SUBAGENT_KILL=0` | Env | Disable `[SUBAGENT-KILL]` check |
 | `GIT_GUARD_STATE_DIR` | Env | Directory for Codex SQLite state (stores SHA-256 digests and booleans only; no raw prompts or paths) |
 | `GIT_GUARD_DISABLED=1` | Env | Disable the entire hook |
+| `hooks.checkPublicPaths=false` / `CLEAN_TREE_POLICY_CHECK_PUBLIC_PATHS=0` | Git config / Env | Private-repo mode for `pre-commit.sample`: skip host-path checks (`--no-public-path-check`) while keeping `.DS_Store`, `__pycache__`, `*.pyc`, and `--scope` enforcement |
 
 ## Run Tests
 

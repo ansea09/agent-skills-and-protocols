@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -376,6 +377,57 @@ class CodexModeTests(unittest.TestCase):
             ),
             {},
         )
+
+
+class PreCommitSampleTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.root = Path(self._tmp.name).resolve()
+        self.repo_root = Path(__file__).resolve().parents[2]
+        self.sample = self.repo_root / "governance" / "layer-4-hooks" / "git-hooks" / "pre-commit.sample"
+        self.cli_dir = self.repo_root / "skills" / "clean-worktree-guard" / "scripts"
+
+    def test_pre_commit_sample_public_and_private_config(self) -> None:
+        self.assertEqual(subprocess.run(["sh", "-n", str(self.sample)], check=False).returncode, 0)
+        self.assertEqual(subprocess.run(["bash", "-n", str(self.sample)], check=False).returncode, 0)
+
+        repo = _init_repo(self.root, "hook-demo", branch="main")
+        scripts_dir = repo / "scripts"
+        scripts_dir.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(self.cli_dir / "agent-git", scripts_dir / "agent-git")
+        shutil.copy2(self.cli_dir / "agent_git_lib.py", scripts_dir / "agent_git_lib.py")
+
+        hook = repo / ".git" / "hooks" / "pre-commit"
+        shutil.copy2(self.sample, hook)
+        hook.chmod(0o755)
+
+        fake_checker = self.root / "fail-checker"
+        fake_checker.write_text("#!/usr/bin/env sh\nexit 99\n", encoding="utf-8")
+        fake_checker.chmod(0o755)
+
+        # 1. Public default blocks staged host path via built-in fallback when external checker is absent
+        (repo / "docs").mkdir()
+        synthetic_host_path = "/" + "Users/" + "alice/local.md"
+        (repo / "docs" / "note.md").write_text(f"path: {synthetic_host_path}\n", encoding="utf-8")
+        subprocess.run(["git", "add", "docs/note.md"], cwd=repo, check=True)
+        env_no_ext = {**os.environ, "CLEAN_TREE_POLICY_CHECKER": str(self.root / "missing-checker")}
+        res_pub = subprocess.run([str(hook)], cwd=repo, env=env_no_ext, capture_output=True, text=True, check=False)
+        self.assertEqual(res_pub.returncode, 1)
+        self.assertIn("Local absolute host path", res_pub.stderr)
+
+        # 2. Private mode (hooks.checkPublicPaths=false) skips external checker and allows host path
+        subprocess.run(["git", "config", "--local", "hooks.checkPublicPaths", "false"], cwd=repo, check=True)
+        env_with_ext = {**os.environ, "CLEAN_TREE_POLICY_CHECKER": str(fake_checker)}
+        res_priv = subprocess.run([str(hook)], cwd=repo, env=env_with_ext, capture_output=True, text=True, check=False)
+        self.assertEqual(res_priv.returncode, 0, res_priv.stdout + res_priv.stderr)
+
+        # 3. Private mode still blocks forbidden generated artifacts (.DS_Store)
+        (repo / ".DS_Store").write_bytes(b"junk")
+        subprocess.run(["git", "add", "-f", ".DS_Store"], cwd=repo, check=True)
+        res_ds = subprocess.run([str(hook)], cwd=repo, env=env_with_ext, capture_output=True, text=True, check=False)
+        self.assertEqual(res_ds.returncode, 1)
+        self.assertIn("Forbidden generated artifact", res_ds.stderr)
 
 
 if __name__ == "__main__":
