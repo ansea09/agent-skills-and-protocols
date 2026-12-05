@@ -1,0 +1,146 @@
+#!/usr/bin/env python3
+"""Unit and integration tests for the unified `agent-git` CLI orchestrator."""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+SCRIPTS_DIR = Path(__file__).resolve().parents[1] / "scripts"
+AGENT_GIT = SCRIPTS_DIR / "agent-git"
+sys.path.insert(0, str(SCRIPTS_DIR))
+import agent_git_lib as lib  # noqa: E402
+
+
+def _run(cmd: list[str], cwd: Path, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+    merged = dict(os.environ)
+    if env:
+        merged.update(env)
+    return subprocess.run(cmd, cwd=cwd, env=merged, capture_output=True, text=True, check=False)
+
+
+def _init_repo(root: Path, name: str = "demo", branch: str = "main") -> Path:
+    repo = root / name
+    repo.mkdir(parents=True, exist_ok=True)
+    for c in (
+        ["git", "init", "-b", branch],
+        ["git", "config", "user.email", "test@example.com"],
+        ["git", "config", "user.name", "Test User"],
+    ):
+        subprocess.run(c, cwd=repo, check=True, capture_output=True, text=True)
+    (repo / "README.md").write_text("initial\n", encoding="utf-8")
+    subprocess.run(["git", "add", "README.md"], cwd=repo, check=True, capture_output=True, text=True)
+    subprocess.run(["git", "commit", "-m", "init"], cwd=repo, check=True, capture_output=True, text=True)
+    return repo
+
+
+class AgentGitTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.root = Path(self._tmp.name).resolve()
+
+    def _ag(self, repo: Path, *args: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+        return _run([sys.executable, "-B", str(AGENT_GIT), *args], cwd=repo, env=env)
+
+    def test_faceted_start_lease_commit_summary_and_local_close(self) -> None:
+        repo = _init_repo(self.root, "local-repo")
+        res = self._ag(repo, "start", "--slug", "My Feature", "--agent", "antigravity", "--session-id", "sess-A")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("START_WORK_STATUS=ready", res.stdout)
+        self.assertIn("START_WORK_BRANCH=agent/antigravity/my-feature", res.stdout)
+
+        lease = lib.read_lease(repo)
+        self.assertIsNotNone(lease)
+        self.assertEqual(lease["agent_runtime"], "antigravity")
+        self.assertEqual(lib.classify_lease(lease, session_hash=lib.current_session_hash("sess-A")), "current_session")
+        self.assertEqual(lib.classify_lease(lease, session_hash=lib.current_session_hash("sess-B")), "active_peer")
+
+        # Stage and commit via agent-git commit (auto trailer)
+        (repo / "note.txt").write_text("hello\n", encoding="utf-8")
+        c_res = self._ag(repo, "commit", "-m", "feat: add note", "--agent", "antigravity", "--", "note.txt")
+        self.assertEqual(c_res.returncode, 0, c_res.stderr)
+        log = _run(["git", "log", "-1", "--pretty=%B"], cwd=repo).stdout
+        self.assertIn("Co-Authored-By: Antigravity <noreply@google.com>", log)
+
+        # Summary output
+        s_res = self._ag(repo, "summary")
+        self.assertEqual(s_res.returncode, 0, s_res.stderr)
+        self.assertIn("agent/antigravity/my-feature", s_res.stdout)
+        self.assertIn("нет remote", s_res.stdout)
+
+        # Merge into main locally, then close via agent-git close (local-only repo supported!)
+        tip = _run(["git", "rev-parse", "HEAD"], cwd=repo).stdout.strip()
+        subprocess.run(["git", "switch", "main"], cwd=repo, check=True, capture_output=True)
+        subprocess.run(["git", "merge", "--ff-only", "agent/antigravity/my-feature"], cwd=repo, check=True, capture_output=True)
+
+        cls = self._ag(repo, "close", "--branch", "agent/antigravity/my-feature", "--tip", tip, "--base", "main")
+        self.assertEqual(cls.returncode, 0, cls.stdout + cls.stderr)
+        payload = json.loads(cls.stdout)
+        self.assertEqual(payload["local_branch"]["status"], "deleted")
+        self.assertEqual(payload["local_branch"]["mode"], "ancestor")
+
+    def test_staged_hygiene_blocks_ds_store_and_host_path(self) -> None:
+        repo = _init_repo(self.root, "hygiene-repo")
+        self.assertEqual(self._ag(repo, "start", "--slug", "hyg", "--agent", "codex").returncode, 0)
+
+        (repo / "docs").mkdir()
+        synthetic_host_path = "/" + "Users/" + "alice/secret.md"
+        (repo / "docs" / "guide.md").write_text(f"bad path: {synthetic_host_path}\n", encoding="utf-8")
+        subprocess.run(["git", "add", "docs/guide.md"], cwd=repo, check=True)
+        chk = self._ag(repo, "check-staged")
+        self.assertEqual(chk.returncode, 1)
+        self.assertIn("Local absolute host path", chk.stderr)
+
+        (repo / "docs" / "guide.md").write_text("portable path: $HOME/guide.md\n", encoding="utf-8")
+        subprocess.run(["git", "add", "docs/guide.md"], cwd=repo, check=True)
+        self.assertEqual(self._ag(repo, "check-staged").returncode, 0)
+
+    def test_isolated_worktree_symlink_block_and_squash_close(self) -> None:
+        repo = _init_repo(self.root, "wt-repo")
+        res = self._ag(repo, "start", "--slug", "iso-task", "--agent", "claude", "--isolated", "--session-id", "s1")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        wt_path = repo.parent / "wt-repo-worktrees" / "iso-task"
+        self.assertTrue(wt_path.is_dir())
+
+        (wt_path / "feature.txt").write_text("v1\n", encoding="utf-8")
+        c_res = self._ag(wt_path, "commit", "-m", "feat: iso", "--agent", "claude", "--", "feature.txt")
+        self.assertEqual(c_res.returncode, 0, c_res.stderr)
+        tip = _run(["git", "rev-parse", "HEAD"], cwd=wt_path).stdout.strip()
+
+        # Simulate squash-merge onto main
+        subprocess.run(["git", "merge", "--squash", "agent/claude/iso-task"], cwd=repo, check=True, capture_output=True)
+        subprocess.run(["git", "commit", "-m", "feat: iso (squashed)"], cwd=repo, check=True, capture_output=True)
+
+        # Incoming symlink must block worktree removal
+        fake_bin = self.root / "fake-bin"
+        fake_bin.mkdir()
+        (fake_bin / "tool").symlink_to(wt_path / "feature.txt")
+        sym = lib.find_incoming_symlinks(wt_path, scan_roots=[fake_bin])
+        self.assertEqual(len(sym["hits"]), 1)
+
+        # Without --accept-squash, close defers local branch deletion; with --accept-squash it succeeds
+        cls_ok = self._ag(
+            repo, "close", "--branch", "agent/claude/iso-task", "--tip", tip, "--base", "main",
+            "--accept-squash", "--session-id", "s1",
+        )
+        self.assertEqual(cls_ok.returncode, 0, cls_ok.stdout + cls_ok.stderr)
+        data = json.loads(cls_ok.stdout)
+        self.assertEqual(data["local_branch"]["status"], "deleted")
+        self.assertEqual(data["local_branch"]["mode"], "squash_verified")
+        self.assertFalse(wt_path.exists())
+
+    def test_expired_lease_classified_as_orphaned(self) -> None:
+        past = (datetime.now(timezone.utc) - timedelta(hours=2)).isoformat()
+        lease = {"session_hash": "other", "expires_at": past}
+        self.assertEqual(lib.classify_lease(lease, session_hash="mine"), "orphaned_expired")
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

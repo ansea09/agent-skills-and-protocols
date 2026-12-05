@@ -188,6 +188,14 @@ def choose_base(git, refs, requested, configured):
     }, None
 
 
+def is_task_branch(branch, task_prefix):
+    if branch.startswith(task_prefix + "/"):
+        return True
+    if task_prefix == "codex" and branch.startswith("agent/") and branch.count("/") >= 2:
+        return True
+    return False
+
+
 def inspect(args):
     now = datetime.now(timezone.utc)
     report = {
@@ -255,7 +263,7 @@ def inspect(args):
                 reason = "used_by_worktree"
             elif branch in kept or ref in kept:
                 reason = "explicitly_kept"
-            elif not branch.startswith(args.task_prefix + "/"):
+            elif not is_task_branch(branch, args.task_prefix):
                 reason = "outside_task_prefix"
             elif ref not in merged:
                 reason = "ancestry_not_confirmed"
@@ -310,7 +318,7 @@ def inspect(args):
                     or ref == base["local_ref"]
                     or branch in kept
                     or ref in kept
-                    or not branch.startswith(args.task_prefix + "/")
+                    or not is_task_branch(branch, args.task_prefix)
                     or ref not in refs
                     or ref not in merged
                     or wt["head"] != refs[ref]["oid"]

@@ -7,8 +7,26 @@ description: Use before editing files in a local Git repository to enforce clean
 
 ## Required First Move
 
-Before any local file edit in a Git repository, run the repository admission
-gate from the repository root:
+Before any local file edit in a Git repository, run the unified CLI orchestrator (`agent-git`) or the legacy admission wrapper (`start-work.sh`) from the repository root:
+
+```bash
+scripts/agent-git start --slug <task-slug> --scope <any|infra|skill:name>
+# Optional isolated linked worktree (+ APFS CoW .venv clone on macOS):
+scripts/agent-git start --slug <task-slug> --isolated --bootstrap-venv
+```
+
+`agent-git start` creates or selects a faceted task branch `agent/<runtime>/<task-slug>` (for example `agent/antigravity/readme-update` or `agent/codex/readme-update`; pass `--legacy-prefix` for `codex/<task-slug>`), records a local `WorktreeLease` (`.git/.../agent-lease.json`), and reports `WIP`, `Branch Age`, and in-memory merge conflicts (`git merge-tree --write-tree`).
+
+For commits, three-tier closure, and mandatory output summaries:
+
+```bash
+scripts/agent-git commit -m "<message>" -- <paths...>
+scripts/agent-git close --branch agent/<runtime>/<task-slug> [--delete-remote] [--check-prs]
+scripts/agent-git summary [--check-remote] [--check-prs]
+scripts/agent-git doctor
+```
+
+Legacy low-level scripts remain supported for backward compatibility:
 
 ```bash
 scripts/start-work.sh --slug <task-slug> --scope <any|infra|skill:name>

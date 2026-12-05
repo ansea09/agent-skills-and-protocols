@@ -3,15 +3,29 @@ set -euo pipefail
 
 checker="${CLEAN_TREE_POLICY_CHECKER:-$HOME/.codex/tools/check-clean-tree-policy}"
 scope="${CLEAN_TREE_POLICY_SCOPE:-any}"
+repo_root="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
 
-if [ ! -x "$checker" ]; then
-  if [ "${CLEAN_TREE_POLICY_BYPASS:-0}" = "1" ]; then
-    echo "warning: clean tree policy checker is not executable ($checker), bypassed via CLEAN_TREE_POLICY_BYPASS=1" >&2
-    exit 0
-  fi
-  echo "error: clean tree policy checker is not executable: $checker" >&2
-  echo "error: pre-commit failed closed (run outside sandbox, set CLEAN_TREE_POLICY_CHECKER, or use CLEAN_TREE_POLICY_BYPASS=1 only on explicit owner instruction)" >&2
-  exit 1
+if [ -x "$checker" ]; then
+  exec "$checker" --mode staged --scope "$scope"
 fi
 
-"$checker" --mode staged --scope "$scope"
+# Sandbox-safe built-in fallback: use bundled agent-git check-staged inside repo or installed plugin
+for candidate in \
+  "$repo_root/skills/clean-worktree-guard/scripts/agent-git" \
+  "$repo_root/scripts/agent-git" \
+  "$HOME/.gemini/config/plugins/codex-settings/skills/clean-worktree-guard/scripts/agent-git" \
+  "$HOME/.local/bin/agent-git"
+do
+  if [ -r "$candidate" ]; then
+    exec python3 -B "$candidate" check-staged --repo "$repo_root" --scope "$scope"
+  fi
+done
+
+if [ "${CLEAN_TREE_POLICY_BYPASS:-0}" = "1" ]; then
+  echo "warning: clean tree policy checker is not executable ($checker), bypassed via CLEAN_TREE_POLICY_BYPASS=1" >&2
+  exit 0
+fi
+
+echo "error: neither $checker nor built-in agent-git check-staged is executable" >&2
+echo "error: pre-commit failed closed (set CLEAN_TREE_POLICY_CHECKER, install agent-git, or use CLEAN_TREE_POLICY_BYPASS=1 only on explicit owner instruction)" >&2
+exit 1

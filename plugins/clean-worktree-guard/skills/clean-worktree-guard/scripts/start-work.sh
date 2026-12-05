@@ -46,7 +46,7 @@ valid_recovery_target() {
   [ -n "${target_branch:-}" ] || return 1
   git check-ref-format --branch "$target_branch" >/dev/null 2>&1 || return 1
   case "$target_branch" in main|master|trunk|release|production) return 1 ;; esac
-  case "$target_branch" in "$branch_prefix"/*) return 0 ;; *) return 1 ;; esac
+  case "$target_branch" in "$branch_prefix"/*|agent/*/*|codex/*) return 0 ;; *) return 1 ;; esac
 }
 
 suggest_recovery() {
@@ -239,9 +239,9 @@ if [ -n "$target_branch" ]; then
       ;;
   esac
   case "$target_branch" in
-    "$branch_prefix"/*) ;;
+    "$branch_prefix"/*|agent/*/*|codex/*) ;;
     *)
-      die "nonstandard_target_branch" "target branch must use prefix $branch_prefix/: $target_branch"
+      die "nonstandard_target_branch" "target branch must use prefix agent/<runtime>/ or $branch_prefix/: $target_branch"
       ;;
   esac
 fi
@@ -269,9 +269,9 @@ else
     die "branch_mismatch" "current branch $current_branch differs from requested branch $target_branch; select or isolate the intended task branch before retrying"
   fi
   case "$current_branch" in
-    "$branch_prefix"/*) ;;
+    "$branch_prefix"/*|agent/*/*|codex/*) ;;
     *)
-      die "nonstandard_task_branch" "current branch must use prefix $branch_prefix/: $current_branch"
+      die "nonstandard_task_branch" "current branch must use prefix agent/<runtime>/ or $branch_prefix/: $current_branch"
       ;;
   esac
 fi

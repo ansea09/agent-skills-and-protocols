@@ -163,7 +163,10 @@ def _prepare_hook_options(repo):
 
 
 def _validate_branch_and_tip(repo, branch, tip):
-    if not isinstance(branch, str) or not branch.startswith("codex/") or git(repo, "check-ref-format", "refs/heads/" + branch).returncode:
+    is_valid_prefix = isinstance(branch, str) and (
+        branch.startswith("codex/") or (branch.startswith("agent/") and branch.count("/") >= 2)
+    )
+    if not is_valid_prefix or git(repo, "check-ref-format", "refs/heads/" + branch).returncode:
         raise Retain("not_a_local_codex_task_branch")
     if not isinstance(tip, str) or not OID_RE.fullmatch(tip):
         raise Retain("full_accepted_commit_required")

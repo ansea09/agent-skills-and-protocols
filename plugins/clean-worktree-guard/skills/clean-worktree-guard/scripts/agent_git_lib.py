@@ -1,0 +1,798 @@
+#!/usr/bin/env python3
+"""Core standard-library primitives for the unified `agent-git` CLI orchestrator.
+
+Zero external dependencies (Python 3.9+ standard library only).
+Supports both faceted `agent/<runtime>/<slug>` branches and legacy `codex/<slug>` branches.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shlex
+import subprocess
+import sys
+from typing import Any
+from uuid import uuid4
+
+PROTECTED_BRANCHES = frozenset({
+    "main",
+    "master",
+    "trunk",
+    "release",
+    "production",
+    "develop",
+    "development",
+    "staging",
+})
+
+RUNTIME_TRAILERS: dict[str, str] = {
+    "antigravity": "Co-Authored-By: Antigravity <noreply@google.com>",
+    "codex": "Co-Authored-By: Codex <noreply@openai.com>",
+    "claude": "Co-Authored-By: Claude <noreply@anthropic.com>",
+}
+
+FACETED_BRANCH_RE = re.compile(r"^agent/([a-z0-9][a-z0-9._-]*)/(.+)$")
+LEGACY_BRANCH_RE = re.compile(r"^codex/(.+)$")
+OID_RE = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
+HOST_ABS_PATH_RE = re.compile(r"(?:file://)?/(?:Users|home)/[A-Za-z0-9._-]+/")
+
+ACTIVE_OP_MARKERS = (
+    "MERGE_HEAD",
+    "REBASE_HEAD",
+    "CHERRY_PICK_HEAD",
+    "REVERT_HEAD",
+    "BISECT_LOG",
+    "rebase-merge",
+    "rebase-apply",
+)
+
+LEASE_FILENAME = "agent-lease.json"
+DEFAULT_LEASE_TTL_HOURS = 8
+WIP_TARGET_LIMIT = 3
+AGE_GREEN_HOURS = 24.0
+AGE_YELLOW_HOURS = 72.0
+AGE_RED_HOURS = 168.0  # 7 days
+ANTIGRAVITY_RULE_BYTE_LIMIT = 24000
+
+
+def utc_now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def sha256_text(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def run_git(
+    repo: str | Path,
+    *args: str,
+    env: dict[str, str] | None = None,
+    timeout: float | None = 15,
+) -> subprocess.CompletedProcess[str]:
+    merged_env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    if env:
+        merged_env.update(env)
+    merged_env.setdefault("GIT_OPTIONAL_LOCKS", "0")
+    merged_env.setdefault("GIT_TERMINAL_PROMPT", "0")
+    merged_env.setdefault("GIT_NO_REPLACE_OBJECTS", "1")
+    return subprocess.run(
+        ["git", "-C", str(repo), *args],
+        capture_output=True,
+        text=True,
+        errors="surrogateescape",
+        env=merged_env,
+        timeout=timeout,
+        stdin=subprocess.DEVNULL,
+        check=False,
+    )
+
+
+def sanitize_slug(raw: str) -> str:
+    cleaned = re.sub(r"[^a-z0-9._-]+", "-", raw.strip().lower())
+    cleaned = re.sub(r"-{2,}", "-", cleaned).strip("-")
+    return cleaned
+
+
+def detect_runtime(explicit: str | None = None) -> str:
+    if explicit and explicit.strip():
+        return sanitize_slug(explicit) or "codex"
+    env_rt = os.environ.get("AGENT_GIT_RUNTIME", "").strip()
+    if env_rt:
+        return sanitize_slug(env_rt) or "codex"
+    if os.environ.get("ANTIGRAVITY_AGENT") or os.environ.get("ANTIGRAVITY_CONVERSATION_ID"):
+        return "antigravity"
+    if os.environ.get("CLAUDECODE") or os.environ.get("CLAUDE_CODE_SESSION"):
+        return "claude"
+    if os.environ.get("CODEX_THREAD_ID") or os.environ.get("CODEX_SANDBOX"):
+        return "codex"
+    return "codex"
+
+
+def current_session_hash(explicit_session: str | None = None) -> str:
+    raw = (
+        explicit_session
+        or os.environ.get("AGENT_GIT_SESSION_ID")
+        or os.environ.get("ANTIGRAVITY_CONVERSATION_ID")
+        or os.environ.get("CODEX_THREAD_ID")
+        or os.environ.get("CLAUDE_CODE_SESSION")
+        or f"ppid:{os.getppid()}"
+    )
+    return sha256_text(str(raw))[:16]
+
+
+def is_managed_task_branch(branch: str, *, extra_prefix: str | None = None) -> bool:
+    if not branch or branch in PROTECTED_BRANCHES:
+        return False
+    if FACETED_BRANCH_RE.match(branch) or LEGACY_BRANCH_RE.match(branch):
+        return True
+    if extra_prefix and branch.startswith(extra_prefix.rstrip("/") + "/"):
+        return True
+    return False
+
+
+def make_task_branch(
+    slug: str,
+    *,
+    runtime: str | None = None,
+    legacy_prefix: bool = False,
+    branch_prefix: str | None = None,
+) -> str:
+    safe_slug = sanitize_slug(slug)
+    if not safe_slug:
+        raise ValueError("Task slug must contain at least one ASCII alphanumeric character.")
+    if branch_prefix:
+        return f"{branch_prefix.rstrip('/')}/{safe_slug}"
+    if legacy_prefix:
+        return f"codex/{safe_slug}"
+    rt = detect_runtime(runtime)
+    return f"agent/{rt}/{safe_slug}"
+
+
+def repo_toplevel(path: str | Path) -> Path:
+    res = run_git(path, "rev-parse", "--show-toplevel")
+    if res.returncode != 0 or not res.stdout.strip():
+        raise RuntimeError(f"Not inside a Git repository: {path}")
+    return Path(os.path.realpath(res.stdout.strip()))
+
+
+def repo_git_dir(repo: str | Path) -> Path:
+    res = run_git(repo, "rev-parse", "--git-dir")
+    if res.returncode != 0 or not res.stdout.strip():
+        raise RuntimeError(f"Cannot resolve git-dir for: {repo}")
+    raw = res.stdout.strip()
+    p = Path(raw)
+    if not p.is_absolute():
+        p = Path(repo) / p
+    return Path(os.path.realpath(str(p)))
+
+
+def lease_path(repo: str | Path) -> Path:
+    return repo_git_dir(repo) / LEASE_FILENAME
+
+
+def read_lease(repo: str | Path) -> dict[str, Any] | None:
+    try:
+        lp = lease_path(repo)
+    except RuntimeError:
+        return None
+    if not lp.is_file():
+        return None
+    try:
+        data = json.loads(lp.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else None
+    except (OSError, json.JSONDecodeError):
+        return None
+
+
+def write_lease(
+    repo: str | Path,
+    *,
+    runtime: str,
+    session_hash: str,
+    task_slug: str,
+    branch: str,
+    base_sha: str,
+    ttl_hours: int = DEFAULT_LEASE_TTL_HOURS,
+) -> dict[str, Any]:
+    now = utc_now()
+    payload: dict[str, Any] = {
+        "schema_version": 1,
+        "agent_runtime": runtime,
+        "session_hash": session_hash,
+        "task_slug": task_slug,
+        "branch": branch,
+        "base_sha": base_sha,
+        "acquired_at": now.isoformat(),
+        "expires_at": (now + timedelta(hours=ttl_hours)).isoformat(),
+    }
+    lp = lease_path(repo)
+    lp.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    return payload
+
+
+def clear_lease(repo: str | Path) -> bool:
+    try:
+        lp = lease_path(repo)
+    except RuntimeError:
+        return False
+    if lp.is_file():
+        try:
+            lp.unlink()
+            return True
+        except OSError:
+            return False
+    return False
+
+
+def classify_lease(
+    lease: dict[str, Any] | None,
+    *,
+    session_hash: str,
+    now: datetime | None = None,
+) -> str:
+    if not lease:
+        return "none"
+    if lease.get("session_hash") == session_hash:
+        return "current_session"
+    now_dt = now or utc_now()
+    exp_raw = lease.get("expires_at")
+    if isinstance(exp_raw, str):
+        try:
+            exp_dt = datetime.fromisoformat(exp_raw)
+            if exp_dt.tzinfo is None:
+                exp_dt = exp_dt.replace(tzinfo=timezone.utc)
+            if now_dt > exp_dt:
+                return "orphaned_expired"
+            return "active_peer"
+        except ValueError:
+            pass
+    return "orphaned_expired"
+
+
+def parse_worktrees(repo: str | Path) -> list[dict[str, Any]]:
+    res = run_git(repo, "worktree", "list", "--porcelain", "-z")
+    if res.returncode != 0:
+        return []
+    entries: list[dict[str, Any]] = []
+    current: dict[str, Any] | None = None
+    for field in res.stdout.split("\0"):
+        if field == "":
+            if current is not None:
+                entries.append(current)
+                current = None
+            continue
+        if field.startswith("worktree "):
+            if current is not None:
+                entries.append(current)
+            current = {
+                "path": field[9:],
+                "head": None,
+                "branch": None,
+                "bare": False,
+                "detached": False,
+                "locked": False,
+                "prunable": False,
+            }
+        elif current is not None:
+            if field.startswith("HEAD "):
+                current["head"] = field[5:]
+            elif field.startswith("branch "):
+                current["branch"] = field[7:]
+            elif field == "bare":
+                current["bare"] = True
+            elif field == "detached":
+                current["detached"] = True
+            elif field == "locked" or field.startswith("locked "):
+                current["locked"] = True
+            elif field == "prunable" or field.startswith("prunable "):
+                current["prunable"] = True
+    if current is not None:
+        entries.append(current)
+    return entries
+
+
+def is_worktree_clean(wt_path: str | Path) -> bool:
+    if not os.path.isdir(wt_path):
+        return False
+    st = run_git(wt_path, "status", "--porcelain=v1", "--untracked-files=all")
+    if st.returncode != 0 or st.stdout.strip():
+        return False
+    try:
+        gd = repo_git_dir(wt_path)
+    except RuntimeError:
+        return False
+    for marker in ACTIVE_OP_MARKERS:
+        if (gd / marker).exists():
+            return False
+    return True
+
+
+def detect_base_branch(repo: str | Path, explicit_base: str | None = None) -> dict[str, Any]:
+    """Detect local base branch and optional remote upstream (supports local-only repos)."""
+    refs_res = run_git(
+        repo,
+        "for-each-ref",
+        "--format=%(refname)%00%(objectname)%00%(symref)%00%(upstream)",
+        "refs/heads/",
+        "refs/remotes/",
+    )
+    if refs_res.returncode != 0:
+        raise RuntimeError("Failed to enumerate Git refs")
+    refs: dict[str, dict[str, str]] = {}
+    for line in refs_res.stdout.splitlines():
+        parts = line.split("\0")
+        if len(parts) == 4:
+            refs[parts[0]] = {"oid": parts[1], "symref": parts[2], "upstream": parts[3]}
+
+    remotes_res = run_git(repo, "remote")
+    remotes = [r.strip() for r in remotes_res.stdout.splitlines() if r.strip()]
+
+    candidates: list[str] = []
+    if explicit_base:
+        candidates.append(
+            explicit_base if explicit_base.startswith("refs/heads/") else f"refs/heads/{explicit_base}"
+        )
+    else:
+        cfg = run_git(repo, "config", "--local", "--get", "codex.guard.cleanupBase")
+        if cfg.returncode == 0 and cfg.stdout.strip():
+            raw = cfg.stdout.strip()
+            candidates.append(raw if raw.startswith("refs/heads/") else f"refs/heads/{raw}")
+        # Remote HEAD tracking pair
+        remote_defaults = {
+            data["symref"]
+            for ref, data in refs.items()
+            if ref.startswith("refs/remotes/") and ref.endswith("/HEAD") and data["symref"] in refs
+        }
+        for ref, data in refs.items():
+            if ref.startswith("refs/heads/") and data["upstream"] in remote_defaults:
+                candidates.append(ref)
+        for default_name in ("refs/heads/main", "refs/heads/master"):
+            if default_name in refs:
+                candidates.append(default_name)
+
+    local_ref = next((c for c in candidates if c in refs), None)
+    if not local_ref:
+        raise RuntimeError("Cannot determine local base branch (expected main or master).")
+
+    upstream_ref = refs[local_ref]["upstream"]
+    has_upstream = bool(upstream_ref and upstream_ref in refs)
+    return {
+        "local_ref": local_ref,
+        "local_name": local_ref[len("refs/heads/"):],
+        "local_sha": refs[local_ref]["oid"],
+        "remote_ref": upstream_ref if has_upstream else None,
+        "remote_sha": refs[upstream_ref]["oid"] if has_upstream else None,
+        "has_remotes": bool(remotes),
+        "remotes": remotes,
+        "local_only": not has_upstream,
+    }
+
+
+def find_incoming_symlinks(
+    target_dir: str | Path,
+    scan_roots: list[Path] | None = None,
+) -> dict[str, Any]:
+    """Check whether permanent tool/skill symlink roots point into `target_dir`."""
+    resolved_target = Path(os.path.realpath(str(target_dir)))
+    roots = scan_roots if scan_roots is not None else [
+        Path.home() / ".codex" / "skills",
+        Path.home() / ".gemini" / "config" / "plugins",
+        Path.home() / ".local" / "bin",
+    ]
+    hits: list[dict[str, str]] = []
+    unreadable: list[str] = []
+
+    for root in roots:
+        try:
+            if not root.exists():
+                continue
+        except OSError:
+            unreadable.append(str(root))
+            continue
+        try:
+            for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+                dp = Path(dirpath)
+                for name in list(dirnames) + list(filenames):
+                    entry = dp / name
+                    try:
+                        if entry.is_symlink():
+                            resolved = Path(os.path.realpath(str(entry)))
+                            if resolved == resolved_target or resolved_target in resolved.parents:
+                                hits.append({"symlink": str(entry), "target": str(resolved)})
+                            if name in dirnames:
+                                dirnames.remove(name)
+                    except OSError:
+                        unreadable.append(str(entry))
+        except OSError:
+            unreadable.append(str(root))
+
+    return {
+        "hits": hits,
+        "unreadable_roots": sorted(set(unreadable)),
+    }
+
+
+def check_in_memory_merge(repo: str | Path, base_ref: str, branch_ref: str) -> dict[str, Any]:
+    """Use `git merge-tree --write-tree` to test merge conflicts and tree equivalence in memory."""
+    res = run_git(repo, "merge-tree", "--write-tree", base_ref, branch_ref)
+    if res.returncode == 0:
+        merged_tree = res.stdout.splitlines()[0].strip() if res.stdout.strip() else ""
+        base_tree_res = run_git(repo, "rev-parse", f"{base_ref}^{{tree}}")
+        base_tree = base_tree_res.stdout.strip() if base_tree_res.returncode == 0 else ""
+        return {
+            "status": "clean",
+            "conflict": False,
+            "tree_equals_base": bool(merged_tree and base_tree and merged_tree == base_tree),
+        }
+    if res.returncode == 1:
+        return {"status": "conflict", "conflict": True, "tree_equals_base": False}
+    return {"status": "unknown", "conflict": None, "tree_equals_base": False}
+
+
+def check_patch_equivalence(repo: str | Path, base_ref: str, branch_ref: str) -> bool:
+    """Return True if every commit in `branch_ref` is patch-equivalent (`-`) to `base_ref`."""
+    res = run_git(repo, "cherry", base_ref, branch_ref)
+    if res.returncode != 0:
+        return False
+    lines = [ln.strip() for ln in res.stdout.splitlines() if ln.strip()]
+    if not lines:
+        return True
+    return all(ln.startswith("- ") for ln in lines)
+
+
+def branch_diff_stats(repo: str | Path, base_ref: str, branch_ref: str) -> dict[str, int]:
+    res = run_git(repo, "diff", "--numstat", f"{base_ref}...{branch_ref}")
+    if res.returncode != 0:
+        return {"files": 0, "insertions": 0, "deletions": 0}
+    files = 0
+    ins = 0
+    dels = 0
+    for line in res.stdout.splitlines():
+        parts = line.split("\t")
+        if len(parts) >= 3:
+            files += 1
+            if parts[0].isdigit():
+                ins += int(parts[0])
+            if parts[1].isdigit():
+                dels += int(parts[1])
+    return {"files": files, "insertions": ins, "deletions": dels}
+
+
+def age_zone(age_hours: float | None) -> str:
+    if age_hours is None:
+        return "unknown"
+    if age_hours <= AGE_GREEN_HOURS:
+        return "green"
+    if age_hours <= AGE_YELLOW_HOURS:
+        return "yellow"
+    if age_hours > AGE_RED_HOURS:
+        return "red"
+    return "yellow_aging"
+
+
+def collect_repo_health(
+    repo: str | Path,
+    *,
+    explicit_base: str | None = None,
+    session_hash: str | None = None,
+    check_conflicts: bool = True,
+) -> dict[str, Any]:
+    """Collect operational health signals: WIP, Branch Age, leases, review load, conflicts."""
+    root = repo_toplevel(repo)
+    now = utc_now()
+    sess = session_hash or current_session_hash()
+    base = detect_base_branch(root, explicit_base=explicit_base)
+    worktrees = parse_worktrees(root)
+    wt_by_branch = {wt["branch"]: wt for wt in worktrees if wt.get("branch")}
+
+    refs_res = run_git(
+        root,
+        "for-each-ref",
+        "--format=%(refname)%00%(objectname)%00%(committerdate:iso-strict)%00%(upstream)",
+        "refs/heads/",
+    )
+    branches_info: list[dict[str, Any]] = []
+    if refs_res.returncode == 0:
+        for line in refs_res.stdout.splitlines():
+            parts = line.split("\0")
+            if len(parts) != 4:
+                continue
+            ref, oid, committed_at, upstream = parts
+            bname = ref[len("refs/heads/"):]
+            if not is_managed_task_branch(bname):
+                continue
+            try:
+                cdt = datetime.fromisoformat(committed_at)
+                if cdt.tzinfo is None:
+                    cdt = cdt.replace(tzinfo=timezone.utc)
+                hours = round(max(0.0, (now - cdt).total_seconds() / 3600.0), 1)
+            except ValueError:
+                hours = None
+
+            is_anc = run_git(root, "merge-base", "--is-ancestor", oid, base["local_sha"]).returncode == 0
+            wt = wt_by_branch.get(ref)
+            lease = read_lease(wt["path"]) if wt and os.path.isdir(wt["path"]) else None
+            lease_state = classify_lease(lease, session_hash=sess, now=now)
+            wt_clean = is_worktree_clean(wt["path"]) if wt and os.path.isdir(wt["path"]) else None
+            diff_stats = branch_diff_stats(root, base["local_sha"], oid)
+            merge_info = (
+                check_in_memory_merge(root, base["local_sha"], oid)
+                if (check_conflicts and not is_anc)
+                else {"status": "merged" if is_anc else "skipped", "conflict": False, "tree_equals_base": is_anc}
+            )
+            branches_info.append({
+                "branch": bname,
+                "tip_sha": oid,
+                "last_commit_at": committed_at,
+                "age_hours": hours,
+                "age_zone": age_zone(hours),
+                "merged_into_base": is_anc,
+                "tree_equals_base": merge_info.get("tree_equals_base", False),
+                "conflict_with_base": merge_info.get("conflict"),
+                "diff_stats": diff_stats,
+                "worktree_path": wt["path"] if wt else None,
+                "worktree_clean": wt_clean,
+                "worktree_locked": wt["locked"] if wt else False,
+                "lease_status": lease_state,
+                "lease_runtime": lease.get("agent_runtime") if lease else None,
+                "upstream": upstream or None,
+            })
+
+    active_wip = [b for b in branches_info if not b["merged_into_base"]]
+    stale_red = [b["branch"] for b in active_wip if b["age_zone"] == "red"]
+    conflicting = [b["branch"] for b in active_wip if b["conflict_with_base"] is True]
+
+    return {
+        "schema_version": 1,
+        "observed_at": now.isoformat(),
+        "repo": str(root),
+        "base": base,
+        "wip_count": len(active_wip),
+        "wip_limit": WIP_TARGET_LIMIT,
+        "wip_exceeded": len(active_wip) > WIP_TARGET_LIMIT,
+        "stale_red_branches": stale_red,
+        "conflicting_branches": conflicting,
+        "review_load": {
+            "files": sum(b["diff_stats"]["files"] for b in active_wip),
+            "insertions": sum(b["diff_stats"]["insertions"] for b in active_wip),
+            "deletions": sum(b["diff_stats"]["deletions"] for b in active_wip),
+        },
+        "branches": branches_info,
+    }
+
+
+def check_staged_hygiene(
+    repo: str | Path,
+    *,
+    scope: str = "any",
+    check_public_paths: bool = True,
+) -> dict[str, Any]:
+    """Sandbox-safe staged-changes hygiene gate (no external tools required)."""
+    root = repo_toplevel(repo)
+    res = run_git(root, "diff", "--cached", "--name-status", "-z")
+    if res.returncode != 0:
+        return {"ok": False, "errors": [f"git diff --cached failed: {res.stderr.strip()}"], "checked_files": 0}
+
+    tokens = [t for t in res.stdout.split("\0") if t]
+    staged_files: list[tuple[str, str]] = []
+    i = 0
+    while i < len(tokens):
+        status = tokens[i]
+        if status.startswith(("R", "C")) and i + 2 < len(tokens):
+            staged_files.append((status, tokens[i + 2]))
+            i += 3
+        elif i + 1 < len(tokens):
+            staged_files.append((status, tokens[i + 1]))
+            i += 2
+        else:
+            break
+
+    errors: list[str] = []
+    public_prefixes = ("docs/", "skills/", "plugins/", "governance/", "claude-code/", "README")
+
+    for status, rel_path in staged_files:
+        if status.startswith("D"):
+            continue
+        p = Path(rel_path)
+        if p.name == ".DS_Store" or p.suffix == ".pyc" or "__pycache__" in p.parts:
+            errors.append(f"Forbidden generated artifact staged: {rel_path}")
+            continue
+        if scope.startswith("skill:"):
+            skill_name = scope.split(":", 1)[1].strip()
+            allowed_roots = (f"skills/{skill_name}/", f"plugins/{skill_name}/")
+            if rel_path.startswith(("skills/", "plugins/")) and not rel_path.startswith(allowed_roots):
+                errors.append(f"File outside declared scope `{scope}`: {rel_path}")
+        if check_public_paths and rel_path.startswith(public_prefixes):
+            # Skip unit test files that may construct synthetic paths for negative tests
+            if p.name.startswith("test_") or "/tests/" in f"/{rel_path}":
+                continue
+            blob = run_git(root, "show", f":{rel_path}")
+            if blob.returncode == 0 and HOST_ABS_PATH_RE.search(blob.stdout):
+                errors.append(f"Local absolute host path detected in public file: {rel_path}")
+
+    return {"ok": not errors, "errors": errors, "checked_files": len(staged_files)}
+
+
+def format_git_summary(
+    repo: str | Path,
+    *,
+    check_remote: bool = False,
+    check_prs: bool = False,
+) -> dict[str, Any]:
+    """Produce the canonical one-line output Git summary required by Layer 2."""
+    root = repo_toplevel(repo)
+    sym = run_git(root, "symbolic-ref", "--quiet", "--short", "HEAD")
+    branch = sym.stdout.strip() if sym.returncode == 0 else "detached HEAD"
+    st = run_git(root, "status", "--porcelain=v1", "--untracked-files=all")
+    dirty_label = "грязь" if st.stdout.strip() else "чисто"
+
+    try:
+        base = detect_base_branch(root)
+        base_name = base["local_name"]
+        head_sha = run_git(root, "rev-parse", "HEAD").stdout.strip()
+        if branch == base_name:
+            merged_part = f"на {base_name}"
+        elif head_sha and run_git(root, "merge-base", "--is-ancestor", head_sha, base["local_sha"]).returncode == 0:
+            merged_part = f"влито в {base_name}"
+        else:
+            cnt = run_git(root, "rev-list", "--count", f"{base['local_sha']}..HEAD")
+            ahead = cnt.stdout.strip() if cnt.returncode == 0 else "?"
+            merged_part = f"не влито в {base_name} (ahead {ahead})"
+
+        if not base["has_remotes"]:
+            remote_part = "нет remote"
+        elif check_remote:
+            up = run_git(root, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}")
+            if up.returncode == 0 and up.stdout.strip():
+                up_ref = up.stdout.strip()
+                lr = run_git(root, "rev-list", "--left-right", "--count", f"{up_ref}...HEAD")
+                if lr.returncode == 0 and len(lr.stdout.split()) == 2:
+                    behind, ahead_r = lr.stdout.split()
+                    if ahead_r == "0" and behind == "0":
+                        remote_part = f"отправлено на {up_ref}"
+                    else:
+                        remote_part = f"{up_ref} (ahead {ahead_r}, behind {behind})"
+                else:
+                    remote_part = "не проверялось"
+            else:
+                remote_part = "не отправлено на remote"
+        else:
+            remote_part = "не проверялось"
+    except RuntimeError:
+        merged_part = "базовая ветка не определена"
+        remote_part = "не проверялось"
+
+    pr_part = "не проверялось"
+    if check_prs:
+        try:
+            pr_res = subprocess.run(
+                ["gh", "pr", "list", "--state", "open", "--json", "number,headRefName"],
+                cwd=str(root),
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=False,
+            )
+            if pr_res.returncode == 0:
+                prs = json.loads(pr_res.stdout or "[]")
+                if not prs:
+                    pr_part = "нет открытых PR"
+                else:
+                    pr_part = ", ".join(f"#{p['number']} ({p['headRefName']})" for p in prs)
+            else:
+                pr_part = "ошибка проверки gh"
+        except (OSError, subprocess.SubprocessError, json.JSONDecodeError):
+            pr_part = "gh недоступен"
+
+    line = f"`{branch}` ({dirty_label}) / {merged_part} / remote: {remote_part} / открытые PR: {pr_part}"
+    return {
+        "repo": str(root),
+        "branch": branch,
+        "dirty": dirty_label == "грязь",
+        "merged_status": merged_part,
+        "remote_status": remote_part,
+        "pr_status": pr_part,
+        "summary_line": line,
+    }
+
+
+def delete_local_branch_guarded(
+    repo: str | Path,
+    *,
+    branch: str,
+    expected_tip: str,
+    base_name: str,
+    allow_local_only: bool = False,
+    accept_squash: bool = False,
+) -> dict[str, Any]:
+    """Delete one verified local task branch under a command-scoped reference-transaction hook."""
+    root = repo_toplevel(repo)
+    if not is_managed_task_branch(branch):
+        return {"status": "deferred", "reason": "not_a_managed_task_branch"}
+    if not OID_RE.fullmatch(expected_tip):
+        return {"status": "deferred", "reason": "full_accepted_commit_required"}
+
+    ref = f"refs/heads/{branch}"
+    exists = run_git(root, "show-ref", "--exists", ref).returncode
+    if exists == 2:
+        return {"status": "already_absent", "branch": branch}
+    if exists != 0:
+        return {"status": "deferred", "reason": "local_ref_unreadable"}
+
+    actual_tip = run_git(root, "rev-parse", "--verify", ref).stdout.strip()
+    if actual_tip != expected_tip:
+        return {"status": "deferred", "reason": "accepted_tip_changed", "actual_tip": actual_tip}
+
+    base = detect_base_branch(root, explicit_base=base_name)
+    head_ref = run_git(root, "symbolic-ref", "-q", "HEAD").stdout.strip()
+    if head_ref != base["local_ref"]:
+        return {
+            "status": "deferred",
+            "reason": "head_not_on_base_branch",
+            "expected_head": base["local_ref"],
+            "actual_head": head_ref or "detached",
+        }
+
+    # Check server base unless local-only repo
+    if not base["local_only"]:
+        up = run_git(root, "for-each-ref", "--format=%(upstream:remotename)%09%(upstream:remoteref)", "--", base["local_ref"])
+        fields = up.stdout.rstrip("\n").split("\t")
+        if up.returncode != 0 or len(fields) != 2 or not fields[0] or not fields[1].startswith("refs/heads/"):
+            return {"status": "deferred", "reason": "base_remote_identity_unavailable"}
+        ls = run_git(root, "ls-remote", "--exit-code", "--refs", "--", fields[0], fields[1], timeout=20)
+        if ls.returncode != 0:
+            return {"status": "deferred", "reason": "live_server_base_unavailable"}
+        if ls.stdout.splitlines() != [f"{base['local_sha']}\t{fields[1]}"]:
+            return {"status": "deferred", "reason": "live_server_base_changed"}
+    elif not allow_local_only and base["has_remotes"]:
+        return {"status": "deferred", "reason": "base_has_no_remote_upstream"}
+
+    # Ancestry or verified squash-merge equivalence
+    is_anc = run_git(root, "merge-base", "--is-ancestor", expected_tip, base["local_sha"]).returncode == 0
+    delete_flag = "-d"
+    if not is_anc:
+        if not accept_squash:
+            return {"status": "deferred", "reason": "ancestry_not_confirmed"}
+        mt = check_in_memory_merge(root, base["local_sha"], expected_tip)
+        peq = check_patch_equivalence(root, base["local_sha"], expected_tip)
+        if not (mt.get("tree_equals_base") or peq):
+            return {"status": "deferred", "reason": "squash_equivalence_not_confirmed"}
+        delete_flag = "-D"
+
+    # Command-scoped reference-transaction hook verifying exact expected tip under Git lock
+    cli_path = Path(__file__).resolve().with_name("agent-git")
+    hook_name = "agent-git-close-" + uuid4().hex[:12]
+    hook_cmd = shlex.join([sys.executable, "-B", str(cli_path), "_tx-verify"])
+    hook_opts = [
+        "-c", f"hook.{hook_name}.event=reference-transaction",
+        "-c", f"hook.{hook_name}.command={hook_cmd}",
+    ]
+    listed = run_git(root, *hook_opts, "hook", "list", "reference-transaction")
+    if listed.returncode != 0 or hook_name not in listed.stdout.splitlines():
+        return {"status": "deferred", "reason": "git_cannot_guard_expected_tip"}
+
+    tx_env = {
+        "AGENT_GIT_TX_EXPECTATION": json.dumps({
+            "ref": ref,
+            "tip": expected_tip,
+        })
+    }
+    del_res = run_git(root, *hook_opts, "branch", delete_flag, "--", branch, env=tx_env, timeout=30)
+    post_exists = run_git(root, "show-ref", "--exists", ref).returncode
+    if post_exists == 2:
+        return {
+            "status": "deleted" if del_res.returncode == 0 else "absent_after_warning",
+            "branch": branch,
+            "tip": expected_tip,
+            "mode": "squash_verified" if delete_flag == "-D" else "ancestor",
+        }
+    return {
+        "status": "deferred",
+        "reason": "git_declined_branch_deletion",
+        "stderr": del_res.stderr.strip(),
+    }

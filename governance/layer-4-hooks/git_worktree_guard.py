@@ -31,10 +31,13 @@ from typing import Any
 
 DEFAULT_ANTIGRAVITY_TRAILER = "Co-Authored-By: Antigravity <noreply@google.com>"
 DEFAULT_CODEX_TRAILER = "Co-Authored-By: Codex <noreply@openai.com>"
+DEFAULT_CLAUDE_TRAILER = "Co-Authored-By: Claude <noreply@anthropic.com>"
 DEFAULT_ALLOWED_TRAILERS: tuple[str, ...] = (
     DEFAULT_ANTIGRAVITY_TRAILER,
     DEFAULT_CODEX_TRAILER,
+    DEFAULT_CLAUDE_TRAILER,
 )
+MANAGED_BRANCH_RE = re.compile(r"^(?:agent/[a-z0-9][a-z0-9._-]*/.+|codex/.+)$")
 
 PROTECTED_BRANCHES = frozenset({"main", "master", "trunk", "release", "production"})
 ANTIGRAVITY_MUTATING_TOOLS = frozenset({
@@ -422,7 +425,14 @@ def check_git_worktree_edit_guard(
         if branch in PROTECTED_BRANCHES and not allow_main:
             return (
                 f"[GIT-WORKTREE] Blocked direct file edit on protected branch `{branch}`. "
-                "Create a task branch `codex/<task-slug>` via `start-work.sh` "
+                "Create a task branch `agent/<runtime>/<slug>` via `agent-git start --slug <slug>` "
+                "or pass `[allow-main-edit]`.",
+                {},
+            )
+        if not MANAGED_BRANCH_RE.match(branch) and admitted_map.get(digest(repo_root)) != digest(branch) and not allow_main:
+            return (
+                f"[GIT-WORKTREE] Blocked first edit on non-task branch `{branch}`. "
+                "Start a managed branch `agent/<runtime>/<slug>` via `agent-git start --slug <slug>` "
                 "or pass `[allow-main-edit]`.",
                 {},
             )

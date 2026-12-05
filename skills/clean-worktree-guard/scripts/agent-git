@@ -1,0 +1,591 @@
+#!/usr/bin/env python3
+"""Unified CLI orchestrator (`agent-git`) for 4-layer Git branch & worktree governance.
+
+Subcommands:
+  start         Admit a task branch (`agent/<runtime>/<slug>` or legacy `codex/<slug>`)
+                or isolated linked worktree, check WIP/Branch Age/conflicts, and record WorktreeLease.
+  commit        Run sandbox-safe staged hygiene checks and commit with the required Co-Authored-By trailer.
+  check-staged  Standalone fail-closed staged hygiene check (callable by `.git/hooks/pre-commit` inside sandbox).
+  close         Three-tier guarded task closure (symlinks, clean worktree, reference-transaction branch delete,
+                optional remote delete & PR check; supports both remote-backed and local-only repos).
+  status        Operational branch/worktree health report (WIP, age, conflicts, review load, lease state).
+  summary       Print the canonical one-line output Git summary required by Layer 2 rules.
+  doctor        Verify parity and configuration across all 4 governance layers (optional `--apply-recommended-git-config`).
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+from typing import Any
+
+_SCRIPT_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPT_DIR)
+
+import agent_git_lib as lib  # noqa: E402
+
+
+def _cmd_tx_verify(args: argparse.Namespace) -> int:
+    phase = args.phase
+    updates = [line.rstrip(b"\n").split(b" ", 2) for line in sys.stdin.buffer if line.strip()]
+    if phase != "prepared":
+        return 0
+    raw = os.environ.get("AGENT_GIT_TX_EXPECTATION", "")
+    if not raw:
+        sys.stderr.write("agent-git tx veto: missing expectation\n")
+        return 1
+    expected = json.loads(raw)
+    exp_ref = os.fsencode(expected["ref"])
+    exp_tip = expected["tip"].encode("ascii")
+    zero = b"0" * len(exp_tip)
+    for old, new, ref in updates:
+        if not ref.startswith(b"refs/heads/"):
+            continue
+        if ref != exp_ref or new != zero or old not in (zero, exp_tip):
+            sys.stderr.write("agent-git tx veto: unexpected ref or tip changed under lock\n")
+            return 1
+    return 0
+
+
+def _cmd_start(args: argparse.Namespace) -> int:
+    try:
+        root = lib.repo_toplevel(args.repo)
+    except RuntimeError as exc:
+        print("START_WORK_STATUS=blocked")
+        print("START_WORK_REASON=not_git_repo")
+        sys.stderr.write(f"ERROR: {exc}\n")
+        return 1
+
+    runtime = lib.detect_runtime(args.agent)
+    sess_hash = lib.current_session_hash(args.session_id)
+    try:
+        target_branch = (
+            args.branch
+            if args.branch
+            else lib.make_task_branch(
+                args.slug,
+                runtime=runtime,
+                legacy_prefix=args.legacy_prefix,
+                branch_prefix=args.branch_prefix,
+            )
+        )
+    except ValueError as exc:
+        print("START_WORK_STATUS=blocked")
+        print("START_WORK_REASON=missing_slug")
+        sys.stderr.write(f"ERROR: {exc}\n")
+        return 1
+
+    if not lib.is_managed_task_branch(target_branch, extra_prefix=args.branch_prefix):
+        print("START_WORK_STATUS=blocked")
+        print("START_WORK_REASON=nonstandard_target_branch")
+        print(f"START_WORK_TARGET_BRANCH={target_branch}")
+        return 1
+
+    base = lib.detect_base_branch(root, explicit_base=args.base)
+    health = lib.collect_repo_health(root, explicit_base=base["local_name"], session_hash=sess_hash)
+
+    # Check if target branch is already checked out in another worktree
+    worktrees = lib.parse_worktrees(root)
+    target_ref = f"refs/heads/{target_branch}"
+    existing_wt = next((w for w in worktrees if w.get("branch") == target_ref), None)
+    if existing_wt and os.path.realpath(existing_wt["path"]) != str(root):
+        lease = lib.read_lease(existing_wt["path"])
+        lease_state = lib.classify_lease(lease, session_hash=sess_hash)
+        print("START_WORK_STATUS=blocked")
+        print("START_WORK_REASON=target_used_by_other_worktree")
+        print(f"START_WORK_TARGET_WORKTREE={existing_wt['path']}")
+        print(f"START_WORK_LEASE_STATUS={lease_state}")
+        return 1
+
+    # Isolated linked worktree path
+    if args.isolated:
+        wt_container = root.parent / f"{root.name}-worktrees"
+        safe_dir = lib.sanitize_slug(args.slug or target_branch.replace("/", "-"))
+        wt_path = wt_container / safe_dir
+        if wt_path.exists():
+            print("START_WORK_STATUS=blocked")
+            print("START_WORK_REASON=worktree_path_exists")
+            print(f"START_WORK_TARGET_WORKTREE={wt_path}")
+            return 1
+        if not args.dry_run:
+            wt_container.mkdir(parents=True, exist_ok=True)
+            exists_ref = lib.run_git(root, "show-ref", "--verify", "--quiet", target_ref).returncode == 0
+            if exists_ref:
+                add_res = lib.run_git(root, "worktree", "add", str(wt_path), target_branch)
+            else:
+                add_res = lib.run_git(root, "worktree", "add", "-b", target_branch, str(wt_path), base["local_ref"])
+            if add_res.returncode != 0:
+                print("START_WORK_STATUS=blocked")
+                print("START_WORK_REASON=worktree_add_failed")
+                sys.stderr.write(add_res.stderr)
+                return 1
+            if args.bootstrap_venv and (root / ".venv").is_dir() and not (wt_path / ".venv").exists():
+                if sys.platform == "darwin":
+                    subprocess.run(["cp", "-cR", str(root / ".venv"), str(wt_path / ".venv")], check=False)
+            lib.write_lease(
+                wt_path,
+                runtime=runtime,
+                session_hash=sess_hash,
+                task_slug=args.slug or safe_dir,
+                branch=target_branch,
+                base_sha=base["local_sha"],
+            )
+        admitted_repo = wt_path
+        action = "created_isolated_worktree"
+    else:
+        cur_sym = lib.run_git(root, "symbolic-ref", "--quiet", "--short", "HEAD")
+        current_branch = cur_sym.stdout.strip() if cur_sym.returncode == 0 else ""
+        if not current_branch:
+            print("START_WORK_STATUS=blocked")
+            print("START_WORK_REASON=detached_head")
+            return 1
+
+        st = lib.run_git(root, "status", "--porcelain=v1", "--untracked-files=all")
+        if st.stdout.strip():
+            lease = lib.read_lease(root)
+            lease_state = lib.classify_lease(lease, session_hash=sess_hash)
+            print("START_WORK_STATUS=blocked")
+            print("START_WORK_REASON=dirty_worktree")
+            print(f"START_WORK_LEASE_STATUS={lease_state}")
+            if lease:
+                print(f"START_WORK_LEASE_AGENT={lease.get('agent_runtime', 'unknown')}")
+                print(f"START_WORK_LEASE_SLUG={lease.get('task_slug', 'unknown')}")
+            return 1
+
+        if current_branch in lib.PROTECTED_BRANCHES:
+            exists_ref = lib.run_git(root, "show-ref", "--verify", "--quiet", target_ref).returncode == 0
+            action = "switched_branch" if exists_ref else "created_branch"
+            if not args.dry_run:
+                sw = (
+                    lib.run_git(root, "switch", "--", target_branch)
+                    if exists_ref
+                    else lib.run_git(root, "switch", "-c", target_branch, "--", base["local_ref"])
+                )
+                if sw.returncode != 0:
+                    print("START_WORK_STATUS=blocked")
+                    print("START_WORK_REASON=switch_failed")
+                    sys.stderr.write(sw.stderr)
+                    return 1
+        elif current_branch != target_branch:
+            print("START_WORK_STATUS=blocked")
+            print("START_WORK_REASON=branch_mismatch")
+            print(f"START_WORK_CURRENT_BRANCH={current_branch}")
+            print(f"START_WORK_TARGET_BRANCH={target_branch}")
+            return 1
+        else:
+            action = "existing_branch"
+
+        if not args.dry_run:
+            lib.write_lease(
+                root,
+                runtime=runtime,
+                session_hash=sess_hash,
+                task_slug=args.slug or target_branch.split("/")[-1],
+                branch=target_branch,
+                base_sha=base["local_sha"],
+            )
+        admitted_repo = root
+
+    print(f"START_WORK_STATUS={'dry_run_ready' if args.dry_run else 'ready'}")
+    print(f"START_WORK_ACTION={action}")
+    print(f"START_WORK_BRANCH={target_branch}")
+    print(f"START_WORK_SCOPE={args.scope}")
+    print(f"START_WORK_REPO={admitted_repo}")
+    print(f"START_WORK_RUNTIME={runtime}")
+    print(f"START_WORK_WIP={health['wip_count']}/{health['wip_limit']}")
+    if health["wip_exceeded"]:
+        print("START_WORK_WIP_WARNING=active_task_branches_exceed_dora_limit")
+    if health["stale_red_branches"]:
+        print("START_WORK_STALE_BRANCHES=" + ",".join(health["stale_red_branches"]))
+    if health["conflicting_branches"]:
+        print("START_WORK_CONFLICTING_BRANCHES=" + ",".join(health["conflicting_branches"]))
+    return 0
+
+
+def _cmd_check_staged(args: argparse.Namespace) -> int:
+    res = lib.check_staged_hygiene(
+        args.repo,
+        scope=args.scope,
+        check_public_paths=not args.no_public_path_check,
+    )
+    if args.json:
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+    elif not res["ok"]:
+        for err in res["errors"]:
+            sys.stderr.write(f"ERROR: {err}\n")
+    else:
+        print(f"OK: staged hygiene passed ({res['checked_files']} files)")
+    return 0 if res["ok"] else 1
+
+
+def _cmd_commit(args: argparse.Namespace) -> int:
+    root = lib.repo_toplevel(args.repo)
+    sym = lib.run_git(root, "symbolic-ref", "--quiet", "--short", "HEAD")
+    branch = sym.stdout.strip() if sym.returncode == 0 else ""
+    if not args.allow_main and (not branch or branch in lib.PROTECTED_BRANCHES):
+        sys.stderr.write(
+            f"ERROR: refusing to commit directly on `{branch or 'detached HEAD'}`. "
+            "Run `agent-git start --slug <slug>` or pass `--allow-main`.\n"
+        )
+        return 1
+
+    if args.paths:
+        add_res = lib.run_git(root, "add", "--", *args.paths)
+        if add_res.returncode != 0:
+            sys.stderr.write(add_res.stderr)
+            return add_res.returncode
+
+    if not args.skip_check:
+        hyg = lib.check_staged_hygiene(root, scope=args.scope)
+        if not hyg["ok"]:
+            for err in hyg["errors"]:
+                sys.stderr.write(f"ERROR: {err}\n")
+            return 1
+
+    author_runtime = lib.detect_runtime(args.author_agent or args.agent)
+    trailer = lib.RUNTIME_TRAILERS.get(author_runtime, lib.RUNTIME_TRAILERS["codex"])
+
+    cmd: list[str] = ["commit"]
+    if args.amend:
+        cmd.append("--amend")
+    if args.message:
+        cmd.extend(["-m", args.message])
+    if args.file:
+        cmd.extend(["-F", args.file])
+    if not args.no_trailer:
+        already_has = bool(args.message and trailer.lower() in args.message.lower())
+        if not already_has:
+            cmd.extend(["--trailer", trailer])
+
+    res = lib.run_git(root, *cmd, timeout=30)
+    if res.stdout:
+        sys.stdout.write(res.stdout)
+    if res.stderr:
+        sys.stderr.write(res.stderr)
+    return res.returncode
+
+
+def _cmd_close(args: argparse.Namespace) -> int:
+    root = lib.repo_toplevel(args.repo)
+    base = lib.detect_base_branch(root, explicit_base=args.base)
+    branch = args.branch
+    if not branch:
+        sym = lib.run_git(root, "symbolic-ref", "--quiet", "--short", "HEAD")
+        branch = sym.stdout.strip() if sym.returncode == 0 else ""
+    if not branch or not lib.is_managed_task_branch(branch):
+        print(json.dumps({"status": "deferred", "reason": "not_a_managed_task_branch", "branch": branch}))
+        return 1
+
+    tip = args.tip or lib.run_git(root, "rev-parse", "--verify", f"refs/heads/{branch}").stdout.strip()
+    worktrees = lib.parse_worktrees(root)
+    branch_ref = f"refs/heads/{branch}"
+    wt_entry = next((w for w in worktrees if w.get("branch") == branch_ref), None)
+    main_wt = worktrees[0] if worktrees else {"path": str(root)}
+    sess_hash = lib.current_session_hash(args.session_id)
+
+    # 1. Symlink and worktree safety check
+    removed_wt: str | None = None
+    if wt_entry:
+        wt_path = Path(os.path.realpath(wt_entry["path"]))
+        if wt_entry.get("locked"):
+            print(json.dumps({"status": "deferred", "reason": "worktree_locked", "worktree": str(wt_path)}))
+            return 1
+        if not lib.is_worktree_clean(wt_path):
+            print(json.dumps({"status": "deferred", "reason": "worktree_dirty", "worktree": str(wt_path)}))
+            return 1
+        lease = lib.read_lease(wt_path)
+        if lib.classify_lease(lease, session_hash=sess_hash) == "active_peer" and not args.force_lease:
+            print(json.dumps({"status": "deferred", "reason": "active_peer_lease", "worktree": str(wt_path)}))
+            return 1
+
+        is_linked = wt_path != Path(os.path.realpath(main_wt["path"]))
+        if is_linked:
+            sym_check = lib.find_incoming_symlinks(wt_path)
+            if sym_check["hits"]:
+                print(json.dumps({
+                    "status": "deferred",
+                    "reason": "incoming_symlinks_block_worktree_removal",
+                    "symlinks": sym_check["hits"],
+                }))
+                return 1
+            rm = lib.run_git(main_wt["path"], "worktree", "remove", "--", str(wt_path))
+            if rm.returncode != 0:
+                print(json.dumps({
+                    "status": "deferred",
+                    "reason": "worktree_remove_failed",
+                    "stderr": rm.stderr.strip(),
+                }))
+                return 1
+            removed_wt = str(wt_path)
+        else:
+            # Main worktree: switch to local base without detached HEAD
+            base_occupied = any(
+                w.get("branch") == base["local_ref"] and os.path.realpath(w["path"]) != str(wt_path)
+                for w in worktrees
+            )
+            if base_occupied:
+                print(json.dumps({
+                    "status": "deferred",
+                    "reason": "base_occupied_by_other_worktree_no_detached_head",
+                    "base": base["local_name"],
+                }))
+                return 1
+            sw = lib.run_git(wt_path, "switch", "--", base["local_name"])
+            if sw.returncode != 0:
+                print(json.dumps({"status": "deferred", "reason": "switch_to_base_failed", "stderr": sw.stderr.strip()}))
+                return 1
+            lib.clear_lease(wt_path)
+
+    # 2. Delete local branch under reference-transaction hook from base worktree
+    base_wt_path = next(
+        (w["path"] for w in lib.parse_worktrees(main_wt["path"]) if w.get("branch") == base["local_ref"]),
+        main_wt["path"],
+    )
+    del_res = lib.delete_local_branch_guarded(
+        base_wt_path,
+        branch=branch,
+        expected_tip=tip,
+        base_name=base["local_name"],
+        allow_local_only=True,
+        accept_squash=args.accept_squash,
+    )
+    result: dict[str, Any] = {
+        "repo": str(root),
+        "branch": branch,
+        "tip": tip,
+        "removed_worktree": removed_wt,
+        "local_branch": del_res,
+        "remote_branch": "not_requested",
+    }
+
+    # 3. Optional remote deletion with SHA verification
+    if args.delete_remote and del_res.get("status") in ("deleted", "already_absent") and base["has_remotes"]:
+        ls = lib.run_git(base_wt_path, "ls-remote", "--heads", "origin", f"refs/heads/{branch}", timeout=20)
+        if ls.returncode == 0 and not ls.stdout.strip():
+            result["remote_branch"] = "already_absent"
+        elif ls.returncode == 0 and ls.stdout.splitlines()[0].split("\t")[0] == tip:
+            push_del = lib.run_git(base_wt_path, "push", "origin", "--delete", branch, timeout=20)
+            result["remote_branch"] = "deleted" if push_del.returncode == 0 else f"failed: {push_del.stderr.strip()}"
+        else:
+            result["remote_branch"] = "deferred_remote_sha_mismatch"
+
+    if args.check_prs:
+        result["summary"] = lib.format_git_summary(base_wt_path, check_remote=False, check_prs=True)
+
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+    return 0 if del_res.get("status") in ("deleted", "already_absent") else 1
+
+
+def _cmd_status(args: argparse.Namespace) -> int:
+    health = lib.collect_repo_health(
+        args.repo,
+        explicit_base=args.base,
+        check_conflicts=not args.no_conflicts,
+    )
+    if args.json:
+        print(json.dumps(health, ensure_ascii=False, indent=2))
+        return 0
+    print(f"Repo: {health['repo']} (base: {health['base']['local_name']}, local_only={health['base']['local_only']})")
+    print(
+        f"Active WIP: {health['wip_count']}/{health['wip_limit']} "
+        f"(review load: {health['review_load']['files']} files, "
+        f"+{health['review_load']['insertions']}/-{health['review_load']['deletions']})"
+    )
+    for b in health["branches"]:
+        flags = [b["age_zone"]]
+        if b["merged_into_base"]:
+            flags.append("merged")
+        elif b["conflict_with_base"]:
+            flags.append("CONFLICT")
+        if b["lease_status"] != "none":
+            flags.append(f"lease:{b['lease_status']}")
+        print(f"  - {b['branch']} [{', '.join(flags)}] ({b['age_hours']}h)")
+    return 0
+
+
+def _cmd_summary(args: argparse.Namespace) -> int:
+    info = lib.format_git_summary(args.repo, check_remote=args.check_remote, check_prs=args.check_prs)
+    if args.json:
+        print(json.dumps(info, ensure_ascii=False, indent=2))
+    else:
+        print(info["summary_line"])
+    return 0
+
+
+def _cmd_doctor(args: argparse.Namespace) -> int:
+    checks: list[dict[str, Any]] = []
+
+    def add_check(name: str, status: str, detail: str) -> None:
+        checks.append({"check": name, "status": status, "detail": detail})
+
+    # 1. Global Git config recommendations
+    desired_git = {
+        "fetch.prune": "true",
+        "rerere.enabled": "true",
+        "extensions.worktreeConfig": "true",
+    }
+    for key, expected in desired_git.items():
+        r = subprocess.run(["git", "config", "--global", "--get", key], capture_output=True, text=True, check=False)
+        val = r.stdout.strip()
+        if val.lower() == expected.lower():
+            add_check(f"git_config:{key}", "pass", f"{key}={val}")
+        elif args.apply_recommended_git_config:
+            s = subprocess.run(["git", "config", "--global", key, expected], capture_output=True, text=True, check=False)
+            add_check(
+                f"git_config:{key}",
+                "pass" if s.returncode == 0 else "fail",
+                f"applied {key}={expected}" if s.returncode == 0 else s.stderr.strip(),
+            )
+        else:
+            add_check(f"git_config:{key}", "warn", f"expected {expected}, got `{val or 'unset'}`")
+
+    # 2. Layer 2 rule byte budget in Antigravity plugin if readable
+    ag_rules_dir = Path.home() / ".gemini" / "config" / "plugins" / "codex-settings" / "rules"
+    try:
+        if ag_rules_dir.is_dir():
+            for rf in sorted(ag_rules_dir.glob("*.md")):
+                sz = rf.stat().st_size
+                st = "pass" if sz <= lib.ANTIGRAVITY_RULE_BYTE_LIMIT else "fail"
+                if st == "pass" and sz >= int(lib.ANTIGRAVITY_RULE_BYTE_LIMIT * 0.85):
+                    st = "warn"
+                add_check(f"layer2_size:{rf.name}", st, f"{sz}/{lib.ANTIGRAVITY_RULE_BYTE_LIMIT} bytes")
+    except OSError as exc:
+        add_check("layer2_size", "unknown", f"unreadable in current sandbox: {exc}")
+
+    # 3. Repository hook & parity checks if inside a repo
+    try:
+        root = lib.repo_toplevel(args.repo)
+        pre_commit = root / ".git" / "hooks" / "pre-commit"
+        if pre_commit.is_file():
+            txt = pre_commit.read_text(encoding="utf-8", errors="replace")
+            if "agent-git" in txt or "check-staged" in txt:
+                add_check("repo_pre_commit_sandbox", "pass", "pre-commit supports built-in sandbox-safe check-staged")
+            else:
+                add_check("repo_pre_commit_sandbox", "warn", "pre-commit relies only on external checker (may fail inside sandbox)")
+        else:
+            add_check("repo_pre_commit_sandbox", "warn", "no .git/hooks/pre-commit installed")
+
+        # Staged vs plugin parity when running in codex-skills-and-protocols
+        staged_cli = root / "skills" / "clean-worktree-guard" / "scripts" / "agent-git"
+        plugin_cli = root / "plugins" / "clean-worktree-guard" / "skills" / "clean-worktree-guard" / "scripts" / "agent-git"
+        if staged_cli.is_file() and plugin_cli.is_file():
+            same = staged_cli.read_bytes() == plugin_cli.read_bytes()
+            add_check("plugin_parity:agent-git", "pass" if same else "fail", "staged matches plugins/" if same else "drift detected")
+    except RuntimeError:
+        add_check("repo_checks", "skipped", "not inside a Git repository")
+
+    # 4. Symlink check for any temporary *-worktrees directories next to current repo
+    try:
+        root = lib.repo_toplevel(args.repo)
+        wt_container = root.parent / f"{root.name}-worktrees"
+        if wt_container.is_dir():
+            sym = lib.find_incoming_symlinks(wt_container)
+            if sym["hits"]:
+                add_check("symlinks_to_temp_worktrees", "fail", f"{len(sym['hits'])} symlinks point into {wt_container}")
+            else:
+                add_check("symlinks_to_temp_worktrees", "pass", f"no permanent symlinks into {wt_container}")
+    except RuntimeError:
+        pass
+
+    failed = any(c["status"] == "fail" for c in checks)
+    if args.json:
+        print(json.dumps({"ok": not failed, "checks": checks}, ensure_ascii=False, indent=2))
+    else:
+        for c in checks:
+            print(f"[{c['status'].upper():7s}] {c['check']}: {c['detail']}")
+    return 1 if failed else 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="agent-git", description="Unified 4-layer Git branch & worktree CLI")
+    sub = p.add_subparsers(dest="command", required=True)
+
+    p_start = sub.add_parser("start", help="Admit a task branch or isolated worktree")
+    p_start.add_argument("--repo", default=".")
+    p_start.add_argument("--slug", default="")
+    p_start.add_argument("--branch", default="")
+    p_start.add_argument("--scope", default="any")
+    p_start.add_argument("--agent", default="")
+    p_start.add_argument("--base", default="")
+    p_start.add_argument("--branch-prefix", default="")
+    p_start.add_argument("--legacy-prefix", action="store_true", help="Use legacy codex/<slug> instead of agent/<runtime>/<slug>")
+    p_start.add_argument("--isolated", action="store_true", help="Create an isolated linked worktree in <repo>-worktrees/<slug>")
+    p_start.add_argument("--bootstrap-venv", action="store_true", help="Clone .venv via APFS CoW on macOS into new isolated worktree")
+    p_start.add_argument("--session-id", default="")
+    p_start.add_argument("--dry-run", action="store_true")
+    p_start.set_defaults(func=_cmd_start)
+
+    p_chk = sub.add_parser("check-staged", help="Run sandbox-safe staged hygiene checks")
+    p_chk.add_argument("--repo", default=".")
+    p_chk.add_argument("--scope", default="any")
+    p_chk.add_argument("--no-public-path-check", action="store_true")
+    p_chk.add_argument("--json", action="store_true")
+    p_chk.set_defaults(func=_cmd_check_staged)
+
+    p_com = sub.add_parser("commit", help="Hygiene-checked commit with automatic Co-Authored-By trailer")
+    p_com.add_argument("--repo", default=".")
+    p_com.add_argument("-m", "--message", default="")
+    p_com.add_argument("-F", "--file", default="")
+    p_com.add_argument("--scope", default="any")
+    p_com.add_argument("--agent", default="")
+    p_com.add_argument("--author-agent", default="")
+    p_com.add_argument("--amend", action="store_true")
+    p_com.add_argument("--no-trailer", action="store_true")
+    p_com.add_argument("--allow-main", action="store_true")
+    p_com.add_argument("--skip-check", action="store_true")
+    p_com.add_argument("paths", nargs="*")
+    p_com.set_defaults(func=_cmd_commit)
+
+    p_cls = sub.add_parser("close", help="Guarded three-tier task branch & worktree closure")
+    p_cls.add_argument("--repo", default=".")
+    p_cls.add_argument("--branch", default="")
+    p_cls.add_argument("--tip", default="")
+    p_cls.add_argument("--base", default="")
+    p_cls.add_argument("--accept-squash", action="store_true")
+    p_cls.add_argument("--delete-remote", action="store_true")
+    p_cls.add_argument("--check-prs", action="store_true")
+    p_cls.add_argument("--force-lease", action="store_true")
+    p_cls.add_argument("--session-id", default="")
+    p_cls.set_defaults(func=_cmd_close)
+
+    p_st = sub.add_parser("status", help="Operational WIP, Branch Age, lease and conflict report")
+    p_st.add_argument("--repo", default=".")
+    p_st.add_argument("--base", default="")
+    p_st.add_argument("--no-conflicts", action="store_true")
+    p_st.add_argument("--json", action="store_true")
+    p_st.set_defaults(func=_cmd_status)
+
+    p_sum = sub.add_parser("summary", help="Print canonical one-line output Git summary")
+    p_sum.add_argument("--repo", default=".")
+    p_sum.add_argument("--check-remote", action="store_true")
+    p_sum.add_argument("--check-prs", action="store_true")
+    p_sum.add_argument("--json", action="store_true")
+    p_sum.set_defaults(func=_cmd_summary)
+
+    p_doc = sub.add_parser("doctor", help="Check parity and configuration across all 4 governance layers")
+    p_doc.add_argument("--repo", default=".")
+    p_doc.add_argument("--apply-recommended-git-config", action="store_true")
+    p_doc.add_argument("--json", action="store_true")
+    p_doc.set_defaults(func=_cmd_doctor)
+
+    p_tx = sub.add_parser("_tx-verify", help=argparse.SUPPRESS)
+    p_tx.add_argument("phase")
+    p_tx.set_defaults(func=_cmd_tx_verify)
+
+    return p
+
+
+def main() -> int:
+    parser = build_parser()
+    args = parser.parse_args()
+    return int(args.func(args))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
