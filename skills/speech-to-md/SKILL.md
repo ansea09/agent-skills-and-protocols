@@ -1,6 +1,6 @@
 ---
 name: speech-to-md
-description: Convert trusted local speech audio into Markdown transcript bundles for LLM analysis, with timestamped segments, source manifest, audit notes, and explicit ASR runtime boundaries. Use when Codex is asked to transcribe, ingest, summarize, analyze, quote, review, or prepare Markdown from local speech recordings such as lectures, interviews, meetings, podcasts, voice notes, or other audio files; when timestamps or transcript evidence matter; or when audio should be routed away from doc-to-md document conversion.
+description: Convert trusted local speech audio recordings (.m4a, .mp3, .wav, lectures, interviews, meetings, podcasts, voice notes) or ASR bundles into Markdown with speech audio timestamps, source manifest, and explicit ASR runtime boundaries. Use when transcribing or analyzing local speech audio or routing audio away from doc-to-md; do NOT load for agent session logs (transcript.jsonl) or text-only documents.
 ---
 
 # Speech To Md
