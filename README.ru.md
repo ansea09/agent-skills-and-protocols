@@ -14,27 +14,34 @@ English version: [`README.md`](README.md)
 
 ## Что установить
 
-| Задача | Что установить | С чего начать |
+Выберите навык под свою задачу (все четыре доступны и как staged skills в `skills/`, и как Codex-плагины в `plugins/`):
+
+| Задача | Skill / Plugin | С чего начать |
 | --- | --- | --- |
-| Чтобы Codex проверял актуальный FPF-контекст и применял FPF-backed protocols перед содержательной работой | `fpf-work-guide` | [`skills/fpf-work-guide/README.md`](skills/fpf-work-guide/README.md) |
-| Чтобы конвертировать локальные документы в Markdown | `doc-to-md` | [`skills/doc-to-md/README.md`](skills/doc-to-md/README.md) |
-| Чтобы транскрибировать локальные speech audio в Markdown bundles | `speech-to-md` | [`skills/speech-to-md/README.md`](skills/speech-to-md/README.md) |
-| Чтобы установить skill через упаковку Codex plugin | Codex plugin package | [`plugins/`](plugins/) |
-| Чтобы использовать поддерживаемый публичный skill в Claude Code | Claude Code source-only profile | [`claude-code/`](claude-code/) |
-
-Публичные skills:
-
-| Skill | Что делает |
-| --- | --- |
-| [`fpf-work-guide`](skills/fpf-work-guide/) | Проверяет или обновляет локальный FPF-контекст и применяет FPF-backed protocols перед содержательной работой Codex. |
-| [`doc-to-md`](skills/doc-to-md/) | Конвертирует trusted local files в Markdown через MarkItDown, с optional PDF audit bundles и optional OCR preprocessing. |
-| [`speech-to-md`](skills/speech-to-md/) | Конвертирует trusted local speech recordings или готовые transcripts в Markdown transcript bundles для LLM analysis. |
+| Проверять актуальный FPF-контекст и применять FPF-протоколы перед содержательной работой | [`fpf-work-guide`](skills/fpf-work-guide/) | [`skills/fpf-work-guide/README.md`](skills/fpf-work-guide/README.md) |
+| Конвертировать локальные документы (PDF, DOCX, XLSX, EPUB и др.) в Markdown | [`doc-to-md`](skills/doc-to-md/) | [`skills/doc-to-md/README.md`](skills/doc-to-md/README.md) |
+| Транскрибировать локальные аудиозаписи речи или упаковывать транскрипты в Markdown-бандлы | [`speech-to-md`](skills/speech-to-md/) | [`skills/speech-to-md/README.md`](skills/speech-to-md/README.md) |
+| Контролировать чистый вход в Git-репозиторий, инспектировать слитые ветки/worktree и безопасно закрывать ветки `codex/*` | [`clean-worktree-guard`](skills/clean-worktree-guard/) | [`skills/clean-worktree-guard/README.md`](skills/clean-worktree-guard/README.md) |
 
 Полный список: [`skills-index.md`](skills-index.md).
 
+**Как установить:**
+- **Через Codex plugin marketplace (рекомендуется):** [`plugins/`](plugins/) и `.agents/plugins/marketplace.json`, либо готовый промпт для нетехнических пользователей — [`docs/install-plugins-for-nontechnical-users.md`](docs/install-plugins-for-nontechnical-users.md).
+- **Вручную из исходников:** скопировать нужный каталог из [`skills/`](skills/) (см. ниже и [`docs/install.md`](docs/install.md)).
+- **В Claude Code:** использовать source-only профили из [`claude-code/`](claude-code/).
+
+## Политики и архитектура управления агентами
+
+Сквозные нормы и схема разделения слоёв для работы нескольких агентских сред (Codex, Antigravity, Claude Code):
+
+- [Политика управления Git-ветками и worktree (v2.0)](docs/policies/git-branch-and-worktree-policy.md) — работа малыми партиями, границы изоляции `git worktree` и трёхуровневое закрытие задач.
+- [Четырёхслойная информационная архитектура управления агентами](docs/agent-governance-information-architecture.md) — как разделять канонические политики, always-on правила, навыки по требованию и хуки.
+- [FPF-протоколы ответа](protocols/README.md) — определения, классификация, маршрутизация, чек-листы и SOP.
+- [Модель слоёв артефактов навыков](docs/skill-artifact-model.md) — разделение исходников, плагинов, рантаймов, кешей и приватных настроек.
+
 ## Самый простой путь
 
-Большинству пользователей Codex стоит начать с `fpf-work-guide`.
+Большинству пользователей Codex стоит начать с `fpf-work-guide` (и добавить `clean-worktree-guard`, если агенты работают с Git-ветками и `worktree`).
 
 Если ваш Codex поддерживает repo-local plugin marketplace discovery, используйте plugin package:
 
@@ -47,6 +54,7 @@ English version: [`README.md`](README.md)
 - [`plugins/fpf-work-guide`](plugins/fpf-work-guide/)
 - [`plugins/doc-to-md`](plugins/doc-to-md/)
 - [`plugins/speech-to-md`](plugins/speech-to-md/)
+- [`plugins/clean-worktree-guard`](plugins/clean-worktree-guard/)
 
 Если plugin marketplace discovery недоступен, установите skill вручную.
 
@@ -91,6 +99,13 @@ speech-to-md --doctor
 Для MP3/M4A и нормализации audio containers также нужен локальный `ffmpeg`;
 public skill не включает эти runtime binaries и модели.
 
+Установить `clean-worktree-guard` (требует только POSIX `sh`, `git` и стандартную библиотеку Python 3):
+
+```bash
+cp -R skills/clean-worktree-guard "$CODEX_SKILLS_TARGET/"
+python3 -B "$CODEX_SKILLS_TARGET/clean-worktree-guard/tests/test_finish_branch.py"
+```
+
 Для legacy Codex setups, которые всё ещё читают skills из `${CODEX_HOME:-$HOME/.codex}/skills`, а также для WSL и нестандартных путей используйте [`docs/install.md`](docs/install.md).
 
 ## Установка в Claude Code
@@ -107,8 +122,8 @@ Claude Code не использует Codex plugins. Для Claude Code испо
 
 | Слой | Примеры | Публикуется здесь? |
 | --- | --- | --- |
-| Public skill source | `skills/fpf-work-guide`, `skills/doc-to-md`, `skills/speech-to-md` | Да |
-| Codex plugin package | `plugins/fpf-work-guide`, `plugins/doc-to-md`, `plugins/speech-to-md` | Да |
+| Public skill source | `skills/fpf-work-guide`, `skills/doc-to-md`, `skills/speech-to-md`, `skills/clean-worktree-guard` | Да |
+| Codex plugin package | `plugins/fpf-work-guide`, `plugins/doc-to-md`, `plugins/speech-to-md`, `plugins/clean-worktree-guard` | Да |
 | Claude Code profile | `claude-code/fpf-work-guide` | Да |
 | Runtime dependencies | Python virtual environments, installed command shims, OCR tools, ASR models, external ASR binaries | Нет |
 | Local state and cache | `.fpf-update`, FPF caches, logs | Нет |
@@ -161,11 +176,12 @@ scripts/validate-plugins.sh
 | --- | --- |
 | [`.agents/`](.agents/) | Repo-local metadata для Codex plugin marketplace. |
 | [`claude-code/`](claude-code/) | Source-only install profiles для Claude Code. |
-| [`docs/`](docs/) | Installation, validation, artifact model, ADRs, process models и workflows. |
+| [`docs/`](docs/README.md) | Индекс документации: установка, политики, валидация, artifact model, ADR, process models и workflows. |
 | [`plugins/`](plugins/) | Codex plugin packages, которые включают public skill source. |
-| [`protocols/`](protocols/) | FPF-backed protocol definitions, routing rules, checklists, SOPs и templates. |
+| [`protocols/`](protocols/README.md) | FPF-backed protocol definitions, routing rules, checklists, SOPs и templates. |
 | [`scripts/`](scripts/) | Validation, promotion, drift-check и release-gate scripts. |
 | [`skills/`](skills/) | Public staged skill source. |
+| [`CHANGELOG.md`](CHANGELOG.md) | История изменений репозитория. |
 | [`registry.yaml`](registry.yaml) | Canonical registry и protocol routing anchors. |
 | [`skills-index.md`](skills-index.md) | Human-readable inventory публичных staged skills. |
 

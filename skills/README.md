@@ -18,6 +18,8 @@ Current staged skill READMEs:
 
 - [`fpf-work-guide/README.md`](fpf-work-guide/README.md)
 - [`doc-to-md/README.md`](doc-to-md/README.md)
+- [`speech-to-md/README.md`](speech-to-md/README.md)
+- [`clean-worktree-guard/README.md`](clean-worktree-guard/README.md)
 
 The source of truth for the staged list is [`../skills-index.md`](../skills-index.md).
 

@@ -7,6 +7,7 @@ finisher supporting single and batch deletion.
 
 ## What Is Included
 
+- `skills/clean-worktree-guard/README.md`
 - `skills/clean-worktree-guard/SKILL.md`
 - `skills/clean-worktree-guard/agents/`
 - `skills/clean-worktree-guard/scripts/start-work.sh`

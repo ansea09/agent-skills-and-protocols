@@ -45,6 +45,7 @@ README when one exists. Current staged skill READMEs:
 skills/fpf-work-guide/README.md
 skills/doc-to-md/README.md
 skills/speech-to-md/README.md
+skills/clean-worktree-guard/README.md
 ```
 
 ### Migration From `fpf-latest`
@@ -114,6 +115,13 @@ normally use local `ffmpeg` normalization to mono 16 kHz WAV first:
 ```bash
 export SPEECH_TO_MD_FFMPEG_BIN="/absolute/path/to/ffmpeg"
 speech-to-md recording.m4a -o recording-audio-bundle --audio-normalization auto
+```
+
+For `clean-worktree-guard`, copy the skill source (no extra runtime build is required; it uses POSIX `sh`, `git`, and the Python 3 standard library):
+
+```bash
+cp -R skills/clean-worktree-guard "$CODEX_SKILLS_TARGET/"
+python3 -B "$CODEX_SKILLS_TARGET/clean-worktree-guard/tests/test_finish_branch.py"
 ```
 
 Install all staged skills:

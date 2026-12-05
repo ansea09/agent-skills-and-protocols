@@ -146,4 +146,4 @@ This skill protects local editing and the post-merge closeout described above. G
 for commit, push, and pull-request validation, but they are later controls and
 do not replace this pre-edit gate.
 
-For cross-agent branch and worktree invariants, DORA WIP and branch-age targets (`<= 3` active task branches, `<= 24h` lifetime), symlink boundaries, three-tier remote/remote-tracking/local cleanup, and backlog audit procedures, follow [git-branch-and-worktree-policy.md](../../docs/policies/git-branch-and-worktree-policy.md).
+For cross-agent branch and worktree invariants, DORA WIP and branch-age targets (`<= 3` active task branches, `<= 24h` lifetime), symlink boundaries, three-tier remote/remote-tracking/local cleanup, and backlog audit procedures, follow [git-branch-and-worktree-policy.md](https://github.com/ansea09/agent-skills-and-protocols/blob/main/docs/policies/git-branch-and-worktree-policy.md).

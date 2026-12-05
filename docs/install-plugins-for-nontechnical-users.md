@@ -4,14 +4,19 @@
 
 ## Что выбрать
 
-Рекомендуемый вариант для большинства пользователей: установить только `fpf-work-guide`.
+Рекомендуемый вариант для большинства пользователей: установить `fpf-work-guide` (и `clean-worktree-guard`, если агенты работают с локальными Git-репозиториями).
 
-`doc-to-md` устанавливайте дополнительно только если вам нужна конвертация локальных PDF, Word, Excel, PowerPoint, HTML, CSV, JSON, XML или ZIP-файлов в Markdown.
+Дополнительные плагины:
+- `clean-worktree-guard` — контроль чистого рабочего дерева перед правками, read-only инспекция слитых веток/`worktree` и безопасное закрытие проверенных веток `codex/*` (требует только `sh`, `git` и Python 3).
+- `doc-to-md` — только если нужна конвертация локальных PDF, Word, Excel, PowerPoint, HTML, CSV, JSON, XML или ZIP-файлов в Markdown.
+- `speech-to-md` — только если нужна упаковка транскриптов или локальная транскрибация аудиозаписей речи в Markdown (ASR-модели, `whisper-cli` и `ffmpeg` пользователь ставит отдельно).
 
 Важно про платформы:
 
 - `fpf-work-guide`: основной путь поддержки - Codex на macOS. Windows PowerShell/CMD path реализован, но пока считается experimental/unverified до отдельной проверки на Windows. WSL Bash path возможен.
+- `clean-worktree-guard`: работает на macOS и Linux/WSL там, где есть POSIX `sh`, `git` и Python 3.
 - `doc-to-md`: основной поддерживаемый путь - Codex на macOS 14 или новее с arm64. Windows native не поддерживается. WSL считается candidate/unsupported. macOS на другой архитектуре или более старая macOS требуют проверки runtime profile.
+- `speech-to-md`: основной поддерживаемый путь - Codex на macOS. Импорт готовых транскриптов работает без ASR; локальная транскрибация требует отдельно установленных `whisper-cli` и модели (а для M4A/MP3 — `ffmpeg`).
 
 ## Что будет делать Codex
 
@@ -39,11 +44,13 @@ https://github.com/ansea09/agent-skills-and-protocols
 1. Рекомендуемый вариант:
    установить только fpf-work-guide.
 
-2. Дополнительный вариант:
-   установить doc-to-md тоже, только если мне нужна конвертация PDF/DOCX/XLSX/PPTX/HTML/CSV/JSON/XML/ZIP в Markdown.
-   Важно: doc-to-md сейчас поддерживается только для Codex на macOS 14 или новее с arm64. Windows native не поддерживается, WSL считается candidate/unsupported, а другая архитектура или более старая macOS требуют отдельной проверки runtime profile.
+2. Дополнительные варианты (только если я их выберу):
+   - clean-worktree-guard: если мне нужен контроль чистых Git-веток и worktree (требует только sh, git и Python 3; работает на macOS/WSL/Linux).
+   - doc-to-md: если нужна конвертация PDF/DOCX/XLSX/PPTX/HTML/CSV/JSON/XML/ZIP в Markdown.
+     Важно: doc-to-md сейчас поддерживается только для Codex на macOS 14 или новее с arm64. Windows native не поддерживается, WSL считается candidate/unsupported, а другая архитектура или более старая macOS требуют отдельной проверки runtime profile.
+   - speech-to-md: если нужна упаковка транскриптов или локальная транскрибация аудиозаписей речи (основной путь — macOS; локальный ASR требует отдельно установленных whisper-cli и модели).
 
-3. Если я явно скажу "оба", "all", "fpf-work-guide и doc-to-md" - устанавливай оба.
+3. Если я явно укажу конкретный набор или "все" ("all") — устанавливай только выбранные и совместимые с моей средой плагины.
 
 Важно про поддержку:
 
@@ -118,8 +125,14 @@ https://github.com/ansea09/agent-skills-and-protocols
    Для fpf-work-guide:
    codex plugin add fpf-work-guide@agent-skills-and-protocols
 
+   Для clean-worktree-guard, если выбран:
+   codex plugin add clean-worktree-guard@agent-skills-and-protocols
+
    Для doc-to-md, только если я явно выбрала/выбрал его:
    codex plugin add doc-to-md@agent-skills-and-protocols
+
+   Для speech-to-md, если выбран:
+   codex plugin add speech-to-md@agent-skills-and-protocols
 
 6. Проверь установку:
    codex plugin marketplace list
@@ -143,6 +156,15 @@ https://github.com/ansea09/agent-skills-and-protocols
      mdown-epub --doctor --json
      mdown-book --doctor --json
      mdown-ocrpdf --doctor --json
+
+   Если установлен speech-to-md:
+   - найди путь установленного plugin и установи command shim:
+     bash "<SPEECH_TO_MD_PLUGIN_PATH>/skills/speech-to-md/scripts/install.sh"
+     speech-to-md --doctor
+
+   Если установлен clean-worktree-guard:
+   - найди путь установленного plugin и прогони самопроверку:
+     python3 -B "<CLEAN_WORKTREE_GUARD_PLUGIN_PATH>/skills/clean-worktree-guard/tests/test_finish_branch.py"
 
 9. Покажи мне короткий итог:
    - какой plugin был выбран;
