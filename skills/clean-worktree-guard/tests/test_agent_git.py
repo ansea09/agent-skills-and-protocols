@@ -164,6 +164,16 @@ class AgentGitTests(unittest.TestCase):
                 lib.resolve_gh_binary(candidates=(str(non_exec), str(fake_gh))),
                 str(fake_gh),
             )
+            fake_home = self.root / "fake-home"
+            local_gh = fake_home / ".local" / "bin" / "gh"
+            local_gh.parent.mkdir(parents=True)
+            local_gh.write_text("#!/bin/sh\necho '[]'\n", encoding="utf-8")
+            local_gh.chmod(0o755)
+            with patch.dict(os.environ, {"HOME": str(fake_home)}):
+                self.assertEqual(
+                    lib.resolve_gh_binary(candidates=("~/.local/bin/gh", str(self.root / "missing"))),
+                    str(local_gh),
+                )
             with patch.object(lib, "GH_FALLBACK_CANDIDATES", (str(fake_gh),)):
                 summary = lib.format_git_summary(repo, check_prs=True)
                 self.assertEqual(summary["pr_status"], "#42 (agent/antigravity/demo)")

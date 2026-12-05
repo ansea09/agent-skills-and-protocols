@@ -61,21 +61,23 @@ AGE_RED_HOURS = 168.0  # 7 days
 ANTIGRAVITY_RULE_BYTE_LIMIT = 24000
 
 GH_FALLBACK_CANDIDATES: tuple[str, ...] = (
+    "~/.local/bin/gh",
     "/opt/homebrew/bin/gh",
     "/usr/local/bin/gh",
 )
 
 
 def resolve_gh_binary(candidates: tuple[str, ...] | None = None) -> str | None:
-    """Locate the `gh` binary in `PATH` or standard Homebrew/local fallback paths."""
+    """Locate the `gh` binary in `PATH`, `~/.local/bin`, or standard Homebrew/local fallback paths."""
     found = shutil.which("gh")
     if found:
         return found
     for candidate in (GH_FALLBACK_CANDIDATES if candidates is None else candidates):
         try:
-            if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
-                return candidate
-        except OSError:
+            expanded = os.path.expanduser(candidate)
+            if os.path.isfile(expanded) and os.access(expanded, os.X_OK):
+                return expanded
+        except (OSError, RuntimeError, ValueError):
             continue
     return None
 
