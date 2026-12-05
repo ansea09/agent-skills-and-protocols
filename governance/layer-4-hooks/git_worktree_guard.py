@@ -31,6 +31,10 @@ from typing import Any
 
 DEFAULT_ANTIGRAVITY_TRAILER = "Co-Authored-By: Antigravity <noreply@google.com>"
 DEFAULT_CODEX_TRAILER = "Co-Authored-By: Codex <noreply@openai.com>"
+DEFAULT_ALLOWED_TRAILERS: tuple[str, ...] = (
+    DEFAULT_ANTIGRAVITY_TRAILER,
+    DEFAULT_CODEX_TRAILER,
+)
 
 PROTECTED_BRANCHES = frozenset({"main", "master", "trunk", "release", "production"})
 ANTIGRAVITY_MUTATING_TOOLS = frozenset({
@@ -177,11 +181,41 @@ def _extract_git_subcommand(tokens: list[str]) -> tuple[str | None, list[str], s
     return None, [], git_dir_arg
 
 
-def _trailer_matches(text: str, required_trailer: str) -> bool:
+def _allowed_trailers(required_trailer: str) -> tuple[str, ...]:
+    raw_extra = os.environ.get("GIT_GUARD_ALLOWED_TRAILERS", "")
+    items: list[str] = [required_trailer.strip()]
+    if raw_extra.strip():
+        for part in re.split(r"[;\n]+", raw_extra):
+            part = part.strip()
+            if part and part not in items:
+                items.append(part)
+    else:
+        for default_item in DEFAULT_ALLOWED_TRAILERS:
+            if default_item not in items:
+                items.append(default_item)
+    return tuple(items)
+
+
+def _trailer_matches(
+    text: str,
+    allowed_trailers: str | tuple[str, ...],
+    *,
+    line_anchored: bool = True,
+) -> bool:
     if not text:
         return False
-    pattern = re.compile(r"(?im)^\s*" + re.escape(required_trailer.strip()) + r"\s*$")
-    return bool(pattern.search(text))
+    trailers = (allowed_trailers,) if isinstance(allowed_trailers, str) else allowed_trailers
+    for trailer in trailers:
+        cleaned = trailer.strip()
+        if not cleaned:
+            continue
+        if line_anchored:
+            pattern = re.compile(r"(?im)^\s*" + re.escape(cleaned) + r"\s*$")
+        else:
+            pattern = re.compile(re.escape(cleaned), re.IGNORECASE)
+        if pattern.search(text):
+            return True
+    return False
 
 
 def _commit_segment_needs_trailer(
@@ -189,7 +223,7 @@ def _commit_segment_needs_trailer(
     full_command: str,
     git_dir_arg: str | None,
     cwd: str,
-    required_trailer: str,
+    allowed_trailers: tuple[str, ...],
 ) -> bool:
     is_amend = False
     has_no_edit = False
@@ -232,14 +266,14 @@ def _commit_segment_needs_trailer(
     if is_dry_run or (is_amend and has_no_edit and not message_parts and not message_files):
         return False
     for val in trailer_values:
-        if _trailer_matches(val, required_trailer):
+        if _trailer_matches(val, allowed_trailers):
             return False
     for part in message_parts:
-        if _trailer_matches(part, required_trailer):
+        if _trailer_matches(part, allowed_trailers):
             return False
     for msg_file in message_files:
         if msg_file == "-":
-            if _trailer_matches(full_command, required_trailer):
+            if _trailer_matches(full_command, allowed_trailers, line_anchored=False):
                 return False
             continue
         try:
@@ -249,7 +283,7 @@ def _commit_segment_needs_trailer(
                 if base:
                     p = Path(base).expanduser() / p
             if p.is_file() and _trailer_matches(
-                p.read_text(encoding="utf-8", errors="replace"), required_trailer
+                p.read_text(encoding="utf-8", errors="replace"), allowed_trailers
             ):
                 return False
         except (OSError, RuntimeError, ValueError):
@@ -292,14 +326,16 @@ def check_git_commit_attribution(
     cwd: str,
     required_trailer: str,
     no_trailer: bool,
+    allowed_trailers: tuple[str, ...] | None = None,
 ) -> str:
     if os.environ.get("GIT_GUARD_STRICT_COMMIT_TRAILER") == "0" or no_trailer:
         return ""
     if not cmd or "commit" not in cmd or "git" not in cmd:
         return ""
+    accepted = allowed_trailers or _allowed_trailers(required_trailer)
     reason = (
-        f"[GIT-ATTR] Commit must include trailer `{required_trailer}` "
-        f'(pass `--trailer "{required_trailer}"` or include it in `-m`/`-F`). '
+        f"[GIT-ATTR] Commit must include a valid agent trailer (default `{required_trailer}`; "
+        f'pass `--trailer "{required_trailer}"` or include it in `-m`/`-F`). '
         "To skip explicitly for this turn, add `[no-trailer]`."
     )
     try:
@@ -307,12 +343,14 @@ def check_git_commit_attribution(
             sub, sub_args, git_dir_arg = _extract_git_subcommand(seg)
             if sub == "commit":
                 if _commit_segment_needs_trailer(
-                    sub_args, cmd, git_dir_arg, cwd, required_trailer
+                    sub_args, cmd, git_dir_arg, cwd, accepted
                 ):
                     return reason
         return ""
     except ValueError:
-        if GIT_COMMIT_CANDIDATE_RE.search(cmd) and not _trailer_matches(cmd, required_trailer):
+        if GIT_COMMIT_CANDIDATE_RE.search(cmd) and not _trailer_matches(
+            cmd, accepted, line_anchored=False
+        ):
             return reason
         return ""
     except Exception as exc:

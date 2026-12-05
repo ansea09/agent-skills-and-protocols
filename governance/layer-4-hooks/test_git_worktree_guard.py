@@ -107,6 +107,18 @@ class AntigravityModeTests(unittest.TestCase):
         })
         self.assertEqual(res_ok["decision"], "allow")
 
+        # Peer agent trailer (Codex) is accepted without [no-trailer]; unknown trailer stays blocked
+        res_peer = self._pre("run_command", {
+            "CommandLine": 'git commit --trailer "Co-Authored-By: Codex <noreply@openai.com>" -m "chore: save codex"'
+        })
+        self.assertEqual(res_peer["decision"], "allow")
+
+        res_unknown = self._pre("run_command", {
+            "CommandLine": 'git commit --trailer "Co-Authored-By: Other <o@example.com>" -m "chore: x"'
+        })
+        self.assertEqual(res_unknown["decision"], "deny")
+        self.assertIn("[GIT-ATTR]", res_unknown["reason"])
+
         res_prune_deny = self._pre("run_command", {"CommandLine": "git worktree prune"})
         self.assertEqual(res_prune_deny["decision"], "deny")
         self.assertIn("[SANDBOX-WT]", res_prune_deny["reason"])
@@ -174,6 +186,25 @@ class CodexModeTests(unittest.TestCase):
             ),
             {},
         )
+        # Peer agent trailer (Antigravity) is accepted without [no-trailer]
+        self.assertEqual(
+            self._send(
+                "PreToolUse",
+                tool_name="Bash",
+                tool_input={"command": "git commit --trailer 'Co-Authored-By: Antigravity <noreply@google.com>' -m 'save'"},
+            ),
+            {},
+        )
+        # Custom GIT_GUARD_ALLOWED_TRAILERS override
+        with patch.dict(os.environ, {"GIT_GUARD_ALLOWED_TRAILERS": "Co-Authored-By: CustomBot <bot@example.com>"}):
+            self.assertEqual(
+                self._send(
+                    "PreToolUse",
+                    tool_name="Bash",
+                    tool_input={"command": "git commit --trailer 'Co-Authored-By: CustomBot <bot@example.com>' -m 'save'"},
+                ),
+                {},
+            )
         res_prune = self._send("PreToolUse", tool_name="Bash", tool_input={"command": "git worktree prune"})
         self.assertEqual(res_prune["hookSpecificOutput"]["permissionDecision"], "deny")
         self.assertIn("[SANDBOX-WT]", res_prune["hookSpecificOutput"]["permissionDecisionReason"])
