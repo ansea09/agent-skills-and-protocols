@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 SCRIPTS_DIR = Path(__file__).resolve().parents[1] / "scripts"
 AGENT_GIT = SCRIPTS_DIR / "agent-git"
@@ -140,6 +141,53 @@ class AgentGitTests(unittest.TestCase):
         past = (datetime.now(timezone.utc) - timedelta(hours=2)).isoformat()
         lease = {"session_hash": "other", "expires_at": past}
         self.assertEqual(lib.classify_lease(lease, session_hash="mine"), "orphaned_expired")
+
+    def test_resolve_gh_binary_fallback_and_summary_pr_statuses(self) -> None:
+        repo = _init_repo(self.root, "gh-repo")
+        fake_bin_dir = self.root / "homebrew-bin"
+        fake_bin_dir.mkdir()
+        fake_gh = fake_bin_dir / "gh"
+        fake_gh.write_text(
+            "#!/bin/sh\n"
+            'echo \'[{"number": 42, "headRefName": "agent/antigravity/demo"}]\'\n',
+            encoding="utf-8",
+        )
+        fake_gh.chmod(0o755)
+
+        non_exec = self.root / "non-exec-gh"
+        non_exec.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        non_exec.chmod(0o644)
+
+        with patch("agent_git_lib.shutil.which", return_value=None):
+            self.assertIsNone(lib.resolve_gh_binary(candidates=(str(non_exec), str(self.root / "missing"))))
+            self.assertEqual(
+                lib.resolve_gh_binary(candidates=(str(non_exec), str(fake_gh))),
+                str(fake_gh),
+            )
+            with patch.object(lib, "GH_FALLBACK_CANDIDATES", (str(fake_gh),)):
+                summary = lib.format_git_summary(repo, check_prs=True)
+                self.assertEqual(summary["pr_status"], "#42 (agent/antigravity/demo)")
+
+            # Missing gh reports `gh недоступен`
+            with patch.object(lib, "GH_FALLBACK_CANDIDATES", (str(self.root / "missing"),)):
+                summary_missing = lib.format_git_summary(repo, check_prs=True)
+                self.assertEqual(summary_missing["pr_status"], "gh недоступен")
+
+            # Closed network error from gh also reports `gh недоступен`
+            offline_gh = fake_bin_dir / "gh-offline"
+            offline_gh.write_text(
+                "#!/bin/sh\n"
+                "echo 'error connecting to api.github.com' >&2\n"
+                "exit 1\n",
+                encoding="utf-8",
+            )
+            offline_gh.chmod(0o755)
+            with patch.object(lib, "GH_FALLBACK_CANDIDATES", (str(offline_gh),)):
+                summary_offline = lib.format_git_summary(repo, check_prs=True)
+                self.assertEqual(summary_offline["pr_status"], "gh недоступен")
+
+        # Default check_prs=False preserves `не проверялось`
+        self.assertEqual(lib.format_git_summary(repo, check_prs=False)["pr_status"], "не проверялось")
 
 
 if __name__ == "__main__":

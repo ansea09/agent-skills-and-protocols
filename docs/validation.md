@@ -219,6 +219,11 @@ and negative metadata fixtures against the actual validator. Use `--results`
 with an explicit path to retain its JSON evidence. This does not exercise the
 document converter or prove plugin activation in an existing app process.
 
+### Standalone Tests & Synthetic Path Fixtures
+
+- Run standalone `unittest` files directly with `-B` (`python3 -B path/to/test_*.py`) or via `python3 -B -m unittest discover -s <dir> -p 'test_*.py'`. Passing a path that contains dotted hidden directories (such as `.gemini` or `.codex`) to `python3 -m unittest <path>` fails with `ModuleNotFoundError` because `unittest` treats dots as package separators; running without `-B` also leaves `__pycache__` directories rejected by `scripts/validate-skills.sh`.
+- In negative test fixtures that test local-path blocking, build synthetic home-directory paths dynamically (for example `"/" + "Users/" + "alice/..."`) instead of a literal path string so the test source itself does not trigger false positives from `scan_private_markers`.
+
 Claude Code profile validation checks:
 
 - each maintained profile contains its README, installer, slash-command

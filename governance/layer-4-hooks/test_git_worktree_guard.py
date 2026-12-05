@@ -126,6 +126,166 @@ class AntigravityModeTests(unittest.TestCase):
         self.assertEqual(self._pre("run_command", {"CommandLine": "git worktree prune --dry-run"})["decision"], "allow")
         self.assertEqual(self._pre("run_command", {"CommandLine": "git worktree prune", "BypassSandbox": True})["decision"], "allow")
 
+    def test_git_dir_climb_resolves_repo_root(self) -> None:
+        repo = _init_repo(self.root, "repo-git-dir", branch="main")
+        hook_file = repo / ".git" / "hooks" / "pre-commit"
+        _write_transcript(self.tx, [{"type": "USER_INPUT", "source": "USER_EXPLICIT", "content": "Update hook"}])
+
+        # Editing inside .git/ on main must resolve repo_root and fail with [GIT-WORKTREE], not work-tree error
+        res_main = self._pre("write_file", {"Path": str(hook_file)})
+        self.assertEqual(res_main["decision"], "deny")
+        self.assertIn("[GIT-WORKTREE]", res_main["reason"])
+        self.assertNotIn("[GIT-WORKTREE-ERROR]", res_main["reason"])
+
+        # Editing inside .git/ on a clean task branch is admitted without work-tree error
+        subprocess.run(["git", "checkout", "-b", "codex/hook-test"], cwd=repo, check=True, capture_output=True)
+        self.assertEqual(self._pre("write_file", {"Path": str(hook_file)})["decision"], "allow")
+
+    def test_subagent_and_swarm_kill_guard(self) -> None:
+        # 1. Ordinary `inherit` subagent kills and read-only actions proceed without friction
+        _write_transcript(self.tx, [
+            {"type": "USER_INPUT", "source": "USER_EXPLICIT", "content": "Run research"},
+            {"type": "PLANNER_RESPONSE", "tool_calls": [
+                {"name": "invoke_subagent", "args": {"TypeName": "research", "Role": "Reader", "Workspace": "inherit"}},
+            ]},
+            {"type": "GENERIC", "status": "DONE", "content": 'Started {"conversationId": "conv-inherit-1"}'},
+        ])
+        self.assertEqual(self._pre("manage_subagents", {"Action": "list"})["decision"], "allow")
+        self.assertEqual(
+            self._pre("manage_subagents", {"Action": "kill", "ConversationIds": ["conv-inherit-1"]})["decision"],
+            "allow",
+        )
+        self.assertEqual(self._pre("manage_subagents", {"Action": "kill_all"})["decision"], "allow")
+        self.assertEqual(self._pre("swarm", {"action": "status"})["decision"], "allow")
+
+        # 2. Isolated `branch` subagent without integration blocks `kill` and `kill_all`
+        _write_transcript(self.tx, [
+            {"type": "USER_INPUT", "source": "USER_EXPLICIT", "content": "Implement worker"},
+            {"type": "PLANNER_RESPONSE", "tool_calls": [
+                {"name": "invoke_subagent", "args": {"TypeName": "self", "Role": "Coder", "Workspace": "branch"}},
+            ]},
+            {"type": "GENERIC", "status": "DONE", "content": "conversationId: conv-branch-1"},
+        ])
+        res_kill = self._pre("manage_subagents", {"Action": "kill", "ConversationIds": ["conv-branch-1"]})
+        self.assertEqual(res_kill["decision"], "deny")
+        self.assertIn("[SUBAGENT-KILL]", res_kill["reason"])
+
+        res_kill_all = self._pre("manage_subagents", {"Action": "kill_all"})
+        self.assertEqual(res_kill_all["decision"], "deny")
+        self.assertIn("[SUBAGENT-KILL]", res_kill_all["reason"])
+
+        # Unrelated `inherit` subagent in same session can still be killed freely
+        _write_transcript(self.tx, [
+            {"type": "USER_INPUT", "source": "USER_EXPLICIT", "content": "Check"},
+            {"type": "PLANNER_RESPONSE", "tool_calls": [
+                {"name": "invoke_subagent", "args": {"TypeName": "research", "Role": "Reader", "Workspace": "inherit"}},
+                {"name": "invoke_subagent", "args": {"TypeName": "self", "Role": "Coder", "Workspace": "branch"}},
+            ]},
+            {"type": "GENERIC", "status": "DONE", "content": "conversationId: conv-inh-2"},
+            {"type": "GENERIC", "status": "DONE", "content": "conversationId: conv-br-2"},
+        ])
+        self.assertEqual(
+            self._pre("manage_subagents", {"Action": "kill", "ConversationIds": ["conv-inh-2"]})["decision"],
+            "allow",
+        )
+
+        # Override [allow-kill-worktree] and env toggle allow kill
+        _write_transcript(self.tx, [
+            {"type": "USER_INPUT", "source": "USER_EXPLICIT", "content": "[allow-kill-worktree] clean up"},
+            {"type": "PLANNER_RESPONSE", "tool_calls": [
+                {"name": "invoke_subagent", "args": {"TypeName": "self", "Role": "Coder", "Workspace": "share"}},
+            ]},
+            {"type": "GENERIC", "status": "DONE", "content": "conversationId: conv-share-1"},
+        ])
+        self.assertEqual(
+            self._pre("manage_subagents", {"Action": "kill", "ConversationIds": ["conv-share-1"]})["decision"],
+            "allow",
+        )
+        with patch.dict(os.environ, {"GIT_GUARD_STRICT_SUBAGENT_KILL": "0"}):
+            _write_transcript(self.tx, [
+                {"type": "USER_INPUT", "source": "USER_EXPLICIT", "content": "clean up"},
+                {"type": "PLANNER_RESPONSE", "tool_calls": [
+                    {"name": "invoke_subagent", "args": {"TypeName": "self", "Role": "Coder", "Workspace": "share"}},
+                ]},
+                {"type": "GENERIC", "status": "DONE", "content": "conversationId: conv-share-1"},
+            ])
+            self.assertEqual(
+                self._pre("manage_subagents", {"Action": "kill", "ConversationIds": ["conv-share-1"]})["decision"],
+                "allow",
+            )
+
+        # 3. Failed merge does not unlock kill; successful merge unlocks kill
+        _write_transcript(self.tx, [
+            {"type": "USER_INPUT", "source": "USER_EXPLICIT", "content": "merge and kill"},
+            {"type": "PLANNER_RESPONSE", "tool_calls": [
+                {"name": "invoke_subagent", "args": {"TypeName": "self", "Role": "Coder", "Workspace": "branch"}},
+            ]},
+            {"type": "GENERIC", "status": "DONE", "content": "conversationId: conv-branch-3"},
+            {"type": "PLANNER_RESPONSE", "tool_calls": [
+                {"name": "run_command", "args": {"CommandLine": "git merge worker-branch"}},
+            ]},
+            {"type": "GENERIC", "status": "DONE", "content": "Command exited with code 1."},
+        ])
+        self.assertEqual(
+            self._pre("manage_subagents", {"Action": "kill", "ConversationIds": ["conv-branch-3"]})["decision"],
+            "deny",
+        )
+        _write_transcript(self.tx, [
+            {"type": "USER_INPUT", "source": "USER_EXPLICIT", "content": "merge and kill"},
+            {"type": "PLANNER_RESPONSE", "tool_calls": [
+                {"name": "invoke_subagent", "args": {"TypeName": "self", "Role": "Coder", "Workspace": "branch"}},
+            ]},
+            {"type": "GENERIC", "status": "DONE", "content": "conversationId: conv-branch-4"},
+            {"type": "PLANNER_RESPONSE", "tool_calls": [
+                {"name": "run_command", "args": {"CommandLine": "git merge --no-ff worker-branch"}},
+            ]},
+            {"type": "GENERIC", "status": "DONE", "content": "Command exited with code 0."},
+        ])
+        self.assertEqual(
+            self._pre("manage_subagents", {"Action": "kill", "ConversationIds": ["conv-branch-4"]})["decision"],
+            "allow",
+        )
+
+        # 4. Swarm share/branch worker and dirty linked worktree detection
+        _write_transcript(self.tx, [
+            {"type": "USER_INPUT", "source": "USER_EXPLICIT", "content": "swarm work"},
+            {"type": "PLANNER_RESPONSE", "tool_calls": [
+                {"name": "swarm", "args": {"action": "add", "name": "worker-a", "workspace": "share"}},
+            ]},
+            {"type": "GENERIC", "status": "DONE", "content": "spawned worker-a"},
+        ])
+        res_swarm = self._pre("swarm", {"action": "kill", "name": "worker-a"})
+        self.assertEqual(res_swarm["decision"], "deny")
+        self.assertIn("[SUBAGENT-KILL]", res_swarm["reason"])
+
+        # Dirty linked worktree matched by name blocks swarm(kill) even without swarm(add) in transcript
+        repo = _init_repo(self.root, "swarm-repo", branch="main")
+        wt_dir = self.root / "swarm-repo-worktrees" / "worker-b"
+        wt_dir.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run(
+            ["git", "worktree", "add", "-b", "agent/antigravity/worker-b", str(wt_dir), "main"],
+            cwd=repo, check=True, capture_output=True,
+        )
+        (wt_dir / "uncommitted.txt").write_text("wip\n", encoding="utf-8")
+        _write_transcript(self.tx, [
+            {"type": "USER_INPUT", "source": "USER_EXPLICIT", "content": "kill worker-b"},
+            {"type": "PLANNER_RESPONSE", "tool_calls": [
+                {"name": "run_command", "args": {"CommandLine": "git status", "Cwd": str(repo)}},
+            ]},
+            {"type": "GENERIC", "status": "DONE", "content": "Command exited with code 0."},
+        ])
+        res_wt_kill = self._pre("swarm", {"action": "kill", "name": "worker-b"})
+        self.assertEqual(res_wt_kill["decision"], "deny")
+        self.assertIn("[SUBAGENT-KILL]", res_wt_kill["reason"])
+
+        # Verify example Antigravity hooks.json matcher includes manage_subagents|swarm
+        example_cfg = json.loads(
+            (Path(__file__).resolve().parent / "hooks.antigravity.example.json").read_text(encoding="utf-8")
+        )
+        matcher = example_cfg["hooks"]["PreToolUse"][0]["matcher"]
+        self.assertIn("manage_subagents", matcher)
+        self.assertIn("swarm", matcher)
+
 
 class CodexModeTests(unittest.TestCase):
     def setUp(self) -> None:

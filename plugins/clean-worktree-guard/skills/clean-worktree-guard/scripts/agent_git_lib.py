@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 from typing import Any
@@ -58,6 +59,25 @@ AGE_GREEN_HOURS = 24.0
 AGE_YELLOW_HOURS = 72.0
 AGE_RED_HOURS = 168.0  # 7 days
 ANTIGRAVITY_RULE_BYTE_LIMIT = 24000
+
+GH_FALLBACK_CANDIDATES: tuple[str, ...] = (
+    "/opt/homebrew/bin/gh",
+    "/usr/local/bin/gh",
+)
+
+
+def resolve_gh_binary(candidates: tuple[str, ...] | None = None) -> str | None:
+    """Locate the `gh` binary in `PATH` or standard Homebrew/local fallback paths."""
+    found = shutil.which("gh")
+    if found:
+        return found
+    for candidate in (GH_FALLBACK_CANDIDATES if candidates is None else candidates):
+        try:
+            if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+                return candidate
+        except OSError:
+            continue
+    return None
 
 
 def utc_now() -> datetime:
@@ -669,25 +689,43 @@ def format_git_summary(
 
     pr_part = "не проверялось"
     if check_prs:
-        try:
-            pr_res = subprocess.run(
-                ["gh", "pr", "list", "--state", "open", "--json", "number,headRefName"],
-                cwd=str(root),
-                capture_output=True,
-                text=True,
-                timeout=10,
-                check=False,
-            )
-            if pr_res.returncode == 0:
-                prs = json.loads(pr_res.stdout or "[]")
-                if not prs:
-                    pr_part = "нет открытых PR"
-                else:
-                    pr_part = ", ".join(f"#{p['number']} ({p['headRefName']})" for p in prs)
-            else:
-                pr_part = "ошибка проверки gh"
-        except (OSError, subprocess.SubprocessError, json.JSONDecodeError):
+        gh_bin = resolve_gh_binary()
+        if not gh_bin:
             pr_part = "gh недоступен"
+        else:
+            try:
+                pr_res = subprocess.run(
+                    [gh_bin, "pr", "list", "--state", "open", "--json", "number,headRefName"],
+                    cwd=str(root),
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                    check=False,
+                )
+                if pr_res.returncode == 0:
+                    prs = json.loads(pr_res.stdout or "[]")
+                    if not prs:
+                        pr_part = "нет открытых PR"
+                    else:
+                        pr_part = ", ".join(f"#{p['number']} ({p['headRefName']})" for p in prs)
+                else:
+                    err_low = (pr_res.stderr or "").lower()
+                    if any(
+                        tok in err_low
+                        for tok in (
+                            "error connecting",
+                            "could not resolve",
+                            "network",
+                            "operation not permitted",
+                            "connection refused",
+                            "timed out",
+                        )
+                    ):
+                        pr_part = "gh недоступен"
+                    else:
+                        pr_part = "ошибка проверки gh"
+            except (OSError, subprocess.SubprocessError, json.JSONDecodeError):
+                pr_part = "gh недоступен"
 
     line = f"`{branch}` ({dirty_label}) / {merged_part} / remote: {remote_part} / открытые PR: {pr_part}"
     return {

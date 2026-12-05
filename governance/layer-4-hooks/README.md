@@ -8,7 +8,7 @@ This directory provides the public, zero-dependency (Python 3.9+ standard librar
 | --- | --- |
 | [`git_worktree_guard.py`](git_worktree_guard.py) | Standalone `PreToolUse` / `PostToolUse` / `UserPromptSubmit` hook supporting **both Antigravity and Codex** JSON payloads. |
 | [`test_git_worktree_guard.py`](test_git_worktree_guard.py) | Unit test suite covering Antigravity & Codex modes, overrides, SQLite privacy, and fail-closed error handling. |
-| [`hooks.antigravity.example.json`](hooks.antigravity.example.json) | Example Antigravity `hooks.json` entry. |
+| [`hooks.antigravity.example.json`](hooks.antigravity.example.json) | Example Antigravity `hooks.json` entry (including optional `manage_subagents|swarm` matcher). |
 | [`hooks.codex.example.json`](hooks.codex.example.json) | Example Codex `hooks.json` entries (`UserPromptSubmit`, `PreToolUse`, `PostToolUse`). |
 | [`git-hooks/pre-commit.sample`](git-hooks/pre-commit.sample) | Fail-closed (`H1`) local Git `pre-commit` hook template. |
 | [`git-hooks/pre-push.sample`](git-hooks/pre-push.sample) | Fail-closed (`H1`) local Git `pre-push` hook template (preserving `git lfs pre-push`). |
@@ -19,6 +19,7 @@ This directory provides the public, zero-dependency (Python 3.9+ standard librar
 2. **`[GIT-ATTR]`:** Blocks `git commit` commands missing the required `Co-Authored-By` trailer (supports `--trailer`, `-m`, `-F`, `-F -` heredocs, chained commands, and exempts `--amend --no-edit` and `--dry-run`).
 3. **`[SANDBOX-WT]` (`P1`):** Blocks `git worktree prune` inside a filesystem sandbox (where external worktrees appear `prunable`), unless `--dry-run` / `-n` is passed or sandbox escalation (`BypassSandbox: true` / `sandbox_permissions: "require_escalated"`) is used.
 4. **Fail-Closed Local Git Hooks (`H1`):** `git-hooks/pre-commit.sample` and `git-hooks/pre-push.sample` exit `1` instead of silently succeeding (`exit 0`) when the configured policy checker is not executable in the current environment.
+5. **`[SUBAGENT-KILL]` (Optional Antigravity Guard):** When `manage_subagents|swarm` is included in `PreToolUse` `matcher`, blocks `kill` / `kill_all` for isolated (`branch` / `share`) subagents or dirty/unmerged worker worktrees until edits are integrated or `[allow-kill-worktree]` is supplied. Ordinary `inherit` subagents run without friction.
 
 ## Per-Turn User Overrides & Environment Toggles
 
@@ -28,16 +29,27 @@ This directory provides the public, zero-dependency (Python 3.9+ standard librar
 | `[allow-dirty]` / `разреши грязное дерево` | Current turn | Allow editing in a pre-existing dirty worktree |
 | `[no-trailer]` / `без трейлера` | Current turn | Skip `Co-Authored-By` check for this turn |
 | `[allow-prune]` / `разреши worktree prune` | Current turn | Allow `git worktree prune` in sandbox for this turn |
+| `[allow-kill-worktree]` / `разреши удалить worktree` | Current turn | Allow `manage_subagents(kill/kill_all)` / `swarm(kill)` before integration |
 | `GIT_GUARD_TRAILER` | Env | Override required trailer line (defaults to Antigravity or Codex trailer by payload format) |
 | `GIT_GUARD_EXEMPT_REPOS` | Env | Path-separator-delimited list of repo roots exempt from `2A-baseline` |
 | `GIT_GUARD_STRICT_GIT=0` | Env | Disable `[GIT-WORKTREE]` check |
 | `GIT_GUARD_STRICT_COMMIT_TRAILER=0` | Env | Disable `[GIT-ATTR]` check |
 | `GIT_GUARD_ALLOW_PRUNE=1` | Env | Disable `[SANDBOX-WT]` check |
+| `GIT_GUARD_STRICT_SUBAGENT_KILL=0` | Env | Disable `[SUBAGENT-KILL]` check |
 | `GIT_GUARD_STATE_DIR` | Env | Directory for Codex SQLite state (stores SHA-256 digests and booleans only; no raw prompts or paths) |
 | `GIT_GUARD_DISABLED=1` | Env | Disable the entire hook |
 
 ## Run Tests
 
 ```bash
-python3 -B -m unittest governance/layer-4-hooks/test_git_worktree_guard.py -v
+python3 -B governance/layer-4-hooks/test_git_worktree_guard.py
+```
+
+## Updating Local `.git/hooks/*`
+
+Never call `edit_file` or `write_file` directly on paths inside `.git/` (such as `.git/hooks/pre-commit`): update the tracked template in `governance/layer-4-hooks/git-hooks/` (`pre-commit.sample` / `pre-push.sample`) first, then install it via shell copy and executable bit:
+
+```bash
+cp governance/layer-4-hooks/git-hooks/pre-commit.sample .git/hooks/pre-commit
+chmod +x .git/hooks/pre-commit
 ```

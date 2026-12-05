@@ -10,6 +10,9 @@ Guardrails enforced:
 - [GIT-ATTR]: blocks `git commit` without a required `Co-Authored-By` trailer.
 - [SANDBOX-WT] (P1): blocks `git worktree prune` inside a sandbox unless
   `--dry-run` / `-n` or sandbox escalation is used.
+- [SUBAGENT-KILL] (optional, `manage_subagents|swarm`): blocks `kill` / `kill_all`
+  for isolated (`branch`/`share`) subagents or dirty/unmerged worker worktrees
+  until integrated or overridden via `[allow-kill-worktree]`.
 
 No external dependencies (Python 3.9+ standard library only).
 Codex state persists only SHA-256 digests and boolean flags (never raw paths or prompts).
@@ -59,6 +62,18 @@ ALLOW_MAIN_EDIT_RE = re.compile(
     r"(?i)(?:\[allow-main-edit\]|\bпрямо\s+в\s+(?:main|master)\b)"
 )
 ALLOW_DIRTY_RE = re.compile(r"(?i)(?:\[allow-dirty\]|\bразреши\s+грязное\s+дерево\b)")
+ALLOW_KILL_WORKTREE_RE = re.compile(
+    r"(?i)(?:\[allow[-_\s]?kill[-_\s]?worktree\]|\bразреши\s+удалить\s+worktree\b)"
+)
+
+ISOLATED_WORKSPACES = frozenset({"branch", "share"})
+SUBAGENT_CONVERSATION_ID_RE = re.compile(
+    r"(?:conversation[_-]?id|conversationId)[\"'` :=]+([A-Za-z0-9][A-Za-z0-9._-]{3,})",
+    re.IGNORECASE,
+)
+INTEGRATION_CMD_RE = re.compile(
+    r"(?:^|[;&|\n])\s*(?:[^\s;|&]*/)?git(?:\s+[^\n;|&]+)?\s+(?:merge|cherry-pick|rebase|pull|am|apply)\b"
+)
 
 GIT_COMMIT_CANDIDATE_RE = re.compile(r"(?:^|[\s;&|(])git(?:\s+[^\n;&|]+)?\s+commit(?:\s|$)")
 GIT_WORKTREE_PRUNE_RE = re.compile(
@@ -115,6 +130,19 @@ def _nearest_existing_dir(path_str: str) -> Path | None:
         return cur if cur.is_dir() else None
     except OSError:
         return None
+
+
+def _git_probe_dir(path_str: str) -> Path | None:
+    cur = _nearest_existing_dir(path_str)
+    if cur is None:
+        return None
+    parts = cur.parts
+    if ".git" in parts:
+        idx = parts.index(".git")
+        cur = Path(*parts[:idx]) if idx > 0 else cur.parent
+        while not cur.exists() and cur != cur.parent:
+            cur = cur.parent
+    return cur if cur.is_dir() else None
 
 
 def _run_git_check(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
@@ -379,7 +407,7 @@ def check_git_worktree_edit_guard(
     to_admit: dict[str, str] = {}
 
     for target_path in paths:
-        probe_dir = _nearest_existing_dir(target_path)
+        probe_dir = _git_probe_dir(target_path)
         if probe_dir is None:
             continue
         try:
@@ -477,11 +505,67 @@ def _unquote(val: Any) -> str:
     return s
 
 
+def _parse_worktree_list(repo_dir: Path) -> list[dict[str, str]]:
+    try:
+        res = _run_git_check(repo_dir, "worktree", "list", "--porcelain", "-z")
+    except (OSError, subprocess.SubprocessError):
+        return []
+    if res.returncode != 0:
+        return []
+    entries: list[dict[str, str]] = []
+    cur: dict[str, str] | None = None
+    for field in res.stdout.split("\0"):
+        if field == "":
+            if cur is not None:
+                entries.append(cur)
+                cur = None
+            continue
+        if field.startswith("worktree "):
+            if cur is not None:
+                entries.append(cur)
+            cur = {"path": field[9:], "head": "", "branch": ""}
+        elif cur is not None:
+            if field.startswith("HEAD "):
+                cur["head"] = field[5:]
+            elif field.startswith("branch "):
+                cur["branch"] = field[7:]
+    if cur is not None:
+        entries.append(cur)
+    return entries
+
+
+def _linked_worktree_issue(wt: dict[str, str], main_root: Path) -> str | None:
+    wt_path = Path(wt.get("path", ""))
+    if not wt.get("path") or not wt_path.is_dir():
+        return None
+    try:
+        st = _run_git_check(wt_path, "status", "--porcelain=v1", "--untracked-files=all")
+        if st.returncode == 0 and st.stdout.strip():
+            return f"worktree `{wt_path}` has uncommitted changes"
+    except (OSError, subprocess.SubprocessError):
+        return None
+    head_sha = wt.get("head", "")
+    if head_sha:
+        try:
+            anc = _run_git_check(main_root, "merge-base", "--is-ancestor", head_sha, "HEAD")
+            if anc.returncode != 0:
+                bname = wt.get("branch", "").removeprefix("refs/heads/") or head_sha[:8]
+                return f"worktree `{wt_path}` (`{bname}`) has commits not integrated into `HEAD`"
+        except (OSError, subprocess.SubprocessError):
+            return None
+    return None
+
+
 def _parse_antigravity_transcript(transcript_path: str, artifact_dir: str) -> dict[str, Any]:
     info: dict[str, Any] = {
         "user_text": "",
         "admitted_map": {},
         "mutated_paths": [],
+        "subagents": [],
+        "subagents_by_id": {},
+        "swarm_workers": {},
+        "last_integration_step": -1,
+        "repo_hints": [],
     }
     if not transcript_path:
         return info
@@ -489,9 +573,10 @@ def _parse_antigravity_transcript(transcript_path: str, artifact_dir: str) -> di
     if not path.is_file():
         return info
     pending_paths: list[str] = []
+    pending_calls: list[dict[str, Any]] = []
     try:
         with path.open("r", encoding="utf-8", errors="replace") as fh:
-            for raw_line in fh:
+            for step_idx, raw_line in enumerate(fh):
                 raw_line = raw_line.strip()
                 if not raw_line:
                     continue
@@ -508,6 +593,7 @@ def _parse_antigravity_transcript(transcript_path: str, artifact_dir: str) -> di
                     info["user_text"] = (match.group(1) if match else content).strip()
                 elif etype == "PLANNER_RESPONSE":
                     pending_paths.clear()
+                    pending_calls.clear()
                     for tc in entry.get("tool_calls") or []:
                         if not isinstance(tc, dict):
                             continue
@@ -517,11 +603,72 @@ def _parse_antigravity_transcript(transcript_path: str, artifact_dir: str) -> di
                             mpath = _unquote(args.get("Path") or args.get("TargetFile"))
                             if mpath and not _is_path_inside(mpath, artifact_dir):
                                 pending_paths.append(mpath)
+                        elif tname == "invoke_subagent":
+                            ws = (_unquote(args.get("Workspace")) or "inherit").lower()
+                            rec = {
+                                "workspace": ws,
+                                "role": _unquote(args.get("Role")),
+                                "last_step": step_idx,
+                                "conversation_id": None,
+                            }
+                            info["subagents"].append(rec)
+                            pending_calls.append({"kind": "invoke_subagent", "record": rec, "step": step_idx})
+                        elif tname == "send_message":
+                            recip = _unquote(args.get("Recipient"))
+                            if recip and recip in info["subagents_by_id"]:
+                                info["subagents_by_id"][recip]["last_step"] = step_idx
+                            pending_calls.append({"kind": "other", "step": step_idx})
+                        elif tname == "swarm":
+                            act = _unquote(args.get("action") or args.get("Action")).lower()
+                            if act == "add":
+                                ws = (_unquote(args.get("workspace")) or "inherit").lower()
+                                wname = _unquote(args.get("name"))
+                                tasks = args.get("tasks")
+                                count = args.get("n")
+                                names: list[str] = []
+                                if wname:
+                                    if isinstance(tasks, list) and tasks:
+                                        names = [f"{wname}-{i}" for i in range(1, len(tasks) + 1)]
+                                    elif isinstance(count, int) and count > 1:
+                                        names = [f"{wname}-{i}" for i in range(1, count + 1)]
+                                    else:
+                                        names = [wname]
+                                for nm in names:
+                                    info["swarm_workers"][nm] = {"workspace": ws, "last_step": step_idx}
+                            pending_calls.append({"kind": "other", "step": step_idx})
+                        elif tname == "run_command":
+                            cmdline = _unquote(args.get("CommandLine") or args.get("command"))
+                            cwd_arg = _unquote(args.get("Cwd"))
+                            if cwd_arg:
+                                info["repo_hints"].append(cwd_arg)
+                            pending_calls.append({
+                                "kind": "run_command",
+                                "cmdline": cmdline,
+                                "step": step_idx,
+                            })
+                        else:
+                            pending_calls.append({"kind": "other", "step": step_idx})
                 elif etype == "GENERIC":
                     if pending_paths:
                         p0 = pending_paths.pop(0)
                         if entry.get("status") != "ERROR" and "tool call denied by pre-tool hook" not in content:
                             info["mutated_paths"].append(p0)
+                    call_meta = pending_calls.pop(0) if pending_calls else None
+                    ok = entry.get("status") != "ERROR" and "tool call denied by pre-tool hook" not in content
+                    if ok and call_meta:
+                        if call_meta["kind"] == "invoke_subagent":
+                            m_cid = SUBAGENT_CONVERSATION_ID_RE.search(content)
+                            if m_cid:
+                                cid = m_cid.group(1)
+                                call_meta["record"]["conversation_id"] = cid
+                                info["subagents_by_id"][cid] = call_meta["record"]
+                        elif call_meta["kind"] == "run_command":
+                            cmd_ok = (
+                                "Command exited with code 0." in content
+                                or "Command exited with code" not in content
+                            )
+                            if cmd_ok and INTEGRATION_CMD_RE.search(call_meta["cmdline"]):
+                                info["last_integration_step"] = step_idx
                     if "START_WORK_STATUS=ready" in content and "Command exited with code 0." in content:
                         sw_repo, sw_branch = "", ""
                         for line in content.splitlines():
@@ -536,9 +683,137 @@ def _parse_antigravity_transcript(transcript_path: str, artifact_dir: str) -> di
                             except OSError:
                                 pass
                             info["admitted_map"][digest(sw_repo)] = digest(sw_branch)
+                            info["repo_hints"].append(sw_repo)
     except OSError:
         return info
     return info
+
+
+def check_subagent_kill_guard(
+    tool_name: str,
+    args: dict[str, Any],
+    tx: dict[str, Any],
+    *,
+    allow_kill: bool,
+) -> str:
+    """Optional `[SUBAGENT-KILL]` guard preventing workspace loss before integrating worker edits."""
+    if os.environ.get("GIT_GUARD_STRICT_SUBAGENT_KILL") == "0" or allow_kill:
+        return ""
+
+    if tool_name == "manage_subagents":
+        action = _unquote(args.get("Action") or args.get("action")).lower()
+        if action not in ("kill", "kill_all"):
+            return ""
+        raw_ids = args.get("ConversationIds")
+        target_ids = [str(cid).strip() for cid in raw_ids if str(cid).strip()] if isinstance(raw_ids, list) else []
+        targets: list[dict[str, Any]] = []
+        has_unmapped_id = False
+        if action == "kill" and target_ids:
+            for cid in target_ids:
+                if cid in tx["subagents_by_id"]:
+                    targets.append(tx["subagents_by_id"][cid])
+                else:
+                    has_unmapped_id = True
+        else:
+            targets = list(tx["subagents"])
+        if has_unmapped_id:
+            targets.extend(
+                rec for rec in tx["subagents"]
+                if rec.get("workspace") in ISOLATED_WORKSPACES and rec not in targets
+            )
+        isolated_pending = [
+            rec for rec in targets
+            if rec.get("workspace") in ISOLATED_WORKSPACES
+            and tx["last_integration_step"] <= int(rec.get("last_step", -1))
+        ]
+        if isolated_pending:
+            labels = ", ".join(
+                f"{r.get('conversation_id') or r.get('role') or 'worker'} ({r['workspace']})"
+                for r in isolated_pending
+            )
+            return (
+                f"[SUBAGENT-KILL] Blocked `manage_subagents({action})` for isolated workspace(s): {labels}. "
+                "Integrate or cherry-pick worker commits first (`kill` deletes shared/branched workspaces), "
+                "or pass `[allow-kill-worktree]`."
+            )
+        # Inspect linked worktrees only when killing all or targeting an isolated/unmapped subagent
+        check_wt = (
+            action == "kill_all"
+            or has_unmapped_id
+            or any(rec.get("workspace") in ISOLATED_WORKSPACES for rec in targets)
+        )
+        if check_wt and any(rec.get("workspace") in ISOLATED_WORKSPACES for rec in tx["subagents"]):
+            checked_repos: set[str] = set()
+            for hint in [*tx["mutated_paths"], *tx["repo_hints"], os.getcwd()]:
+                pdir = _git_probe_dir(hint)
+                if not pdir:
+                    continue
+                try:
+                    top = _run_git_check(pdir, "rev-parse", "--show-toplevel")
+                except (OSError, subprocess.SubprocessError):
+                    continue
+                if top.returncode != 0:
+                    continue
+                repo_root = os.path.realpath(top.stdout.strip())
+                if not repo_root or repo_root in checked_repos:
+                    continue
+                checked_repos.add(repo_root)
+                worktrees = _parse_worktree_list(Path(repo_root))
+                if len(worktrees) <= 1:
+                    continue
+                for wt in worktrees[1:]:
+                    issue = _linked_worktree_issue(wt, Path(repo_root))
+                    if issue:
+                        return (
+                            f"[SUBAGENT-KILL] Blocked `manage_subagents({action})`: {issue}. "
+                            "Integrate worker edits first, or pass `[allow-kill-worktree]`."
+                        )
+        return ""
+
+    if tool_name == "swarm":
+        action = _unquote(args.get("action") or args.get("Action")).lower()
+        if action != "kill":
+            return ""
+        wname = _unquote(args.get("name"))
+        worker = tx["swarm_workers"].get(wname) if wname else None
+        if worker and worker.get("workspace") in ISOLATED_WORKSPACES:
+            if tx["last_integration_step"] <= int(worker.get("last_step", -1)):
+                return (
+                    f"[SUBAGENT-KILL] Blocked `swarm(kill)` for isolated worker `{wname}` "
+                    f"(workspace={worker['workspace']}). Merge/integrate its branch first, "
+                    "or pass `[allow-kill-worktree]`."
+                )
+        # Also inspect any matching linked worktree in known repos (e.g. `<repo>-worktrees/<name>`)
+        if wname:
+            checked_repos = set()
+            for hint in [*tx["mutated_paths"], *tx["repo_hints"], os.getcwd()]:
+                pdir = _git_probe_dir(hint)
+                if not pdir:
+                    continue
+                try:
+                    top = _run_git_check(pdir, "rev-parse", "--show-toplevel")
+                except (OSError, subprocess.SubprocessError):
+                    continue
+                if top.returncode != 0:
+                    continue
+                repo_root = os.path.realpath(top.stdout.strip())
+                if not repo_root or repo_root in checked_repos:
+                    continue
+                checked_repos.add(repo_root)
+                worktrees = _parse_worktree_list(Path(repo_root))
+                for wt in worktrees[1:]:
+                    wt_path = Path(wt.get("path", ""))
+                    wt_branch = wt.get("branch", "")
+                    if wt_path.name == wname or wt_branch.endswith(f"/{wname}"):
+                        issue = _linked_worktree_issue(wt, Path(repo_root))
+                        if issue:
+                            return (
+                                f"[SUBAGENT-KILL] Blocked `swarm(kill)` for `{wname}`: {issue}. "
+                                "Integrate worker edits first, or pass `[allow-kill-worktree]`."
+                            )
+        return ""
+
+    return ""
 
 
 def handle_antigravity(payload: dict[str, Any]) -> dict[str, Any]:
@@ -550,6 +825,17 @@ def handle_antigravity(payload: dict[str, Any]) -> dict[str, Any]:
     artifact_dir = str(payload.get("artifactDirectoryPath") or "")
     tx = _parse_antigravity_transcript(str(payload.get("transcriptPath") or ""), artifact_dir)
     user_text = tx["user_text"]
+
+    if tname in ("manage_subagents", "swarm"):
+        kill_err = check_subagent_kill_guard(
+            tname,
+            args,
+            tx,
+            allow_kill=bool(ALLOW_KILL_WORKTREE_RE.search(user_text)),
+        )
+        if kill_err:
+            return {"decision": "deny", "reason": kill_err}
+        return {"decision": "allow"}
 
     if tname == "run_command":
         cmd = _unquote(args.get("CommandLine"))
@@ -578,7 +864,7 @@ def handle_antigravity(payload: dict[str, Any]) -> dict[str, Any]:
         admitted_map = dict(tx["admitted_map"])
         # Any repo that already completed a mutation in this session is admitted for its current branch
         for prev_path in tx["mutated_paths"]:
-            pdir = _nearest_existing_dir(prev_path)
+            pdir = _git_probe_dir(prev_path)
             if not pdir:
                 continue
             try:
