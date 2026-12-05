@@ -1,6 +1,6 @@
 ---
 name: doc-to-md
-description: Public core for converting trusted local documents and data files to Markdown using the installed Microsoft MarkItDown wrapper, with reusable workflow profiles for standard local documents, EPUB LLM-analysis bundles, textbook-like PDF audit/OCR, and faithful reading copies of illustrated PDFs for a library. Use when Codex is asked to convert, extract, ingest, normalize, or preview content from local PDF, Word, Excel, PowerPoint, EPUB, HTML, CSV, JSON, XML, ZIP, or similar files as Markdown; when the user mentions MarkItDown; when converting EPUB textbooks for LLM analysis; when converting textbook-like PDFs with images or links; when OCR may be needed; or when a clean Markdown intermediate is useful before analysis.
+description: Convert trusted local binary, office, or book documents (PDF, DOCX, XLSX, PPTX, EPUB, ZIP) to Markdown using the installed Microsoft MarkItDown wrapper, with profiles for standard documents, EPUB LLM-analysis bundles, textbook PDF audit/OCR, and illustrated library PDFs. Use when asked to convert or OCR such documents with MarkItDown; do NOT load for ordinary reading or previewing of plain-text project files (JSON, CSV, HTML, XML, Markdown).
 metadata:
   compatibility: references/compatibility.json
 ---
