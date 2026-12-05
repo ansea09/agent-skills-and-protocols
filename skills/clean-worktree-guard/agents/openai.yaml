@@ -1,0 +1,4 @@
+interface:
+  display_name: "Clean Worktree Guard"
+  short_description: "Start clean Git work and close a merged task branch"
+  default_prompt: "Use $clean-worktree-guard to start on the correct clean task branch or, after a verified merge, remove the completed task’s local branch and list other candidates for review."

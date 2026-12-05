@@ -50,6 +50,7 @@ skills:
   doc_to_md_readme: skills/doc-to-md/README.md
   speech_to_md: skills/speech-to-md/SKILL.md
   speech_to_md_readme: skills/speech-to-md/README.md
+  clean_worktree_guard: skills/clean-worktree-guard/SKILL.md
 
 process_models:
   assistant_user_interaction:

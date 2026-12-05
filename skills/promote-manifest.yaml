@@ -13,6 +13,9 @@ skills:
   - name: speech-to-md
     mode: curated
     reason: "Public copy includes source-only ASR workflow boundaries, bundle contract, plugin packaging, and local-runtime separation; do not overwrite mechanically without manual diff review."
+  - name: clean-worktree-guard
+    mode: curated
+    reason: "Public copy strips host-specific paths and links the repository's canonical Git branch and worktree policy; review diffs before promoting local changes."
 
 exclude_artifacts:
   - ".DS_Store"
