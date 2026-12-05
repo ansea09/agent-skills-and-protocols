@@ -1,0 +1,38 @@
+{
+  "name": "clean-worktree-guard",
+  "version": "0.1.0",
+  "description": "Pre-edit Git worktree admission gate, read-only merged branch and worktree inventory, and guarded post-merge branch cleanup.",
+  "author": {
+    "name": "ansea09"
+  },
+  "homepage": "https://github.com/ansea09/agent-skills-and-protocols",
+  "repository": "https://github.com/ansea09/agent-skills-and-protocols",
+  "license": "MIT",
+  "keywords": [
+    "codex",
+    "skills",
+    "git",
+    "worktree",
+    "branches",
+    "guard",
+    "cleanup"
+  ],
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "Clean Worktree Guard",
+    "shortDescription": "Start clean Git work on a task branch and safely close merged branches.",
+    "longDescription": "Distributes the public clean-worktree-guard skill for Codex. It enforces a clean worktree pre-edit admission gate on a codex/<task-slug> branch, runs read-only merged branch and clean merged worktree inspection, and performs guarded single or batch post-merge local branch deletion without force flags.",
+    "developerName": "ansea09",
+    "category": "Productivity",
+    "capabilities": [
+      "Read",
+      "Write"
+    ],
+    "defaultPrompt": [
+      "Use Clean Worktree Guard to open a clean task branch before editing this repository.",
+      "Inspect merged local codex/* branches and clean merged worktrees without deleting anything.",
+      "Close the verified merged task branch safely after checking the published base."
+    ],
+    "brandColor": "#2E7D6B"
+  }
+}
