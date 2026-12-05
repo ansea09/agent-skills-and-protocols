@@ -100,18 +100,26 @@ def default_model_path() -> str | None:
     model_dir_env = os.environ.get("SPEECH_TO_MD_MODELS_DIR")
     model_dirs = []
     if model_dir_env:
-        model_dirs.append(Path(model_dir_env).expanduser())
-    model_dirs.extend(
-        [
-            Path(os.environ.get("CODEX_HOME", str(Path.home() / ".codex"))).expanduser() / "tools" / "whisper.cpp" / "models",
-            Path.home() / ".codex" / "tools" / "whisper.cpp" / "models",
-        ]
-    )
+        try:
+            model_dirs.append(Path(model_dir_env).expanduser())
+        except (OSError, RuntimeError, ValueError):
+            pass
+    for raw_dir in (
+        os.environ.get("CODEX_HOME", str(Path.home() / ".codex")),
+        str(Path.home() / ".codex"),
+    ):
+        try:
+            model_dirs.append(Path(raw_dir).expanduser() / "tools" / "whisper.cpp" / "models")
+        except (OSError, RuntimeError, ValueError):
+            continue
     for model_dir in model_dirs:
         for name in ("ggml-medium-q8_0.bin", "ggml-medium.bin", "ggml-small-q8_0.bin", "ggml-small.bin"):
             candidate = model_dir / name
-            if candidate.is_file():
-                return str(candidate)
+            try:
+                if candidate.is_file():
+                    return str(candidate)
+            except OSError:
+                continue
     return None
 
 
@@ -124,14 +132,17 @@ def sha256_file(path: Path) -> str:
 
 
 def file_fingerprint(path: Path) -> dict[str, Any]:
-    if not path.is_file():
-        return {"path": str(path), "exists": False}
-    return {
-        "path": str(path),
-        "exists": True,
-        "size_bytes": path.stat().st_size,
-        "sha256": sha256_file(path),
-    }
+    try:
+        if not path.is_file():
+            return {"path": str(path), "exists": False}
+        return {
+            "path": str(path),
+            "exists": True,
+            "size_bytes": path.stat().st_size,
+            "sha256": sha256_file(path),
+        }
+    except OSError as exc:
+        return {"path": str(path), "exists": False, "error": str(exc)}
 
 
 def command_fingerprint(command: str | None, probe_args: list[str], timeout: int = 15) -> dict[str, Any] | None:
@@ -143,16 +154,20 @@ def command_fingerprint(command: str | None, probe_args: list[str], timeout: int
         "path": resolved or command,
     }
     candidate = Path(resolved).expanduser() if resolved else path
-    if candidate.is_file():
-        info.update(
-            {
-                "exists": True,
-                "size_bytes": candidate.stat().st_size,
-                "sha256": sha256_file(candidate),
-            }
-        )
-    else:
+    try:
+        if candidate.is_file():
+            info.update(
+                {
+                    "exists": True,
+                    "size_bytes": candidate.stat().st_size,
+                    "sha256": sha256_file(candidate),
+                }
+            )
+        else:
+            info["exists"] = False
+    except OSError as exc:
         info["exists"] = False
+        info["stat_error"] = str(exc)
     try:
         proc = subprocess.run(
             [resolved or command, *probe_args],
@@ -187,8 +202,16 @@ def whisper_cpp_source_commit(whisper_bin: str | None) -> str | None:
     resolved = shutil.which(whisper_bin) if os.sep not in whisper_bin else whisper_bin
     if not resolved:
         return None
-    for parent in Path(resolved).expanduser().resolve().parents:
-        if parent.name == "whisper.cpp" and (parent / ".git").exists():
+    try:
+        parents = Path(resolved).expanduser().resolve().parents
+    except OSError:
+        return None
+    for parent in parents:
+        try:
+            has_git = parent.name == "whisper.cpp" and (parent / ".git").exists()
+        except OSError:
+            continue
+        if has_git:
             try:
                 proc = subprocess.run(
                     ["git", "-C", str(parent), "rev-parse", "HEAD"],
@@ -549,7 +572,11 @@ def doctor_payload(args: argparse.Namespace) -> dict[str, Any]:
     else:
         checks.append({"name": "whisper-cli", "status": "warn", "detail": "not found on PATH; transcript import still works"})
     if model:
-        if model_path and model_path.is_file():
+        try:
+            model_exists = bool(model_path and model_path.is_file())
+        except OSError:
+            model_exists = False
+        if model_exists:
             checks.append({"name": "whisper-model", "status": "ok", "detail": str(model_path)})
         else:
             checks.append({"name": "whisper-model", "status": "fail", "detail": f"model file not found: {model_path}"})

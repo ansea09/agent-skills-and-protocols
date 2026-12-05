@@ -85,6 +85,25 @@ def check_model_auto_discovery_quality_floor(work_dir: Path) -> None:
     if model_check["status"] != "ok" or model_check["detail"] != str(small_model):
         raise AssertionError("small model should satisfy automatic model discovery")
 
+    # Unreadable model directory (e.g. sandbox PermissionError) must be skipped cleanly
+    if hasattr(os, "geteuid") and os.geteuid() != 0:
+        unreadable_dir = work_dir / "unreadable-models"
+        unreadable_dir.mkdir()
+        (unreadable_dir / "ggml-medium.bin").write_bytes(b"unreadable\n")
+        unreadable_dir.chmod(0o000)
+        try:
+            codex_fallback_models = work_dir / "isolated-codex-home" / "tools" / "whisper.cpp" / "models"
+            codex_fallback_models.mkdir(parents=True)
+            fallback_model = codex_fallback_models / "ggml-small.bin"
+            fallback_model.write_bytes(b"fallback small model\n")
+            env_perm = {**env, "SPEECH_TO_MD_MODELS_DIR": str(unreadable_dir)}
+            doctor_perm = json.loads(run([sys.executable, str(WRAPPER), "--doctor", "--json"], env=env_perm).stdout)
+            perm_check = next(item for item in doctor_perm["checks"] if item["name"] == "whisper-model")
+            if perm_check["status"] != "ok" or perm_check["detail"] != str(fallback_model):
+                raise AssertionError("unreadable model dir should be skipped in favor of fallback dir")
+        finally:
+            unreadable_dir.chmod(0o700)
+
 
 def check_transcript_import(work_dir: Path) -> None:
     transcript = work_dir / "fixture-transcript.txt"
@@ -150,8 +169,11 @@ def find_sample_wav() -> Path | None:
         ]
     )
     for candidate in candidates:
-        if candidate.is_file():
-            return candidate
+        try:
+            if candidate.is_file():
+                return candidate
+        except OSError:
+            continue
     return None
 
 
