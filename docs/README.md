@@ -14,6 +14,7 @@ This index organizes all documents under `docs/` by reader role and task.
 
 - [Skill Artifact Model (`skill-artifact-model.md`)](skill-artifact-model.md) — typed artifact layers (`staged source -> plugin -> installed copy -> runtime -> cache/state`) and publication rules.
 - [Four-Layer Agent Governance Information Architecture v1.1 (`agent-governance-information-architecture.md`)](agent-governance-information-architecture.md) (RU) — separating canonical policies, always-on rules, on-demand skills, and deterministic hooks across Codex, Antigravity, and Claude Code.
+- [Four-Layer Git Governance Audit (`reviews/2026-12-05-four-layer-git-governance-audit.md`)](reviews/2026-12-05-four-layer-git-governance-audit.md) (RU) — architecture & information architecture audit using FPF NQD and AOM (missing roles/viewpoints/views, strengths/weaknesses, remediation options, and local harness improvements).
 - [FPF Work Guide Behavior Model (`fpf-work-guide-behavior-model.md`)](fpf-work-guide-behavior-model.md) — public behavior model for task admission and refresh-gate events.
 
 ### Architecture Decision Records (`adr/`)
