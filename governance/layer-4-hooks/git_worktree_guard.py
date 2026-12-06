@@ -10,6 +10,11 @@ Guardrails enforced:
 - [GIT-ATTR]: blocks `git commit` without a required `Co-Authored-By` trailer.
 - [SANDBOX-WT] (P1): blocks `git worktree prune` inside a sandbox unless
   `--dry-run` / `-n` or sandbox escalation is used.
+- [GIT-BRANCH-DELETE]: blocks direct `git branch -d/-D/--delete` on managed
+  task branches (`agent/*`, `codex/*`), advising `agent-git close` unless
+  overridden via `[allow-branch-delete]`.
+- [GIT-UNCOMMITTED]: soft `Stop` reminder when a mutated task repository still
+  has uncommitted changes (unless `[keep-dirty]` / `черновик` is specified).
 - [SUBAGENT-KILL] (optional, `manage_subagents|swarm`): blocks `kill` / `kill_all`
   for isolated (`branch`/`share`) subagents or dirty/unmerged worker worktrees
   until integrated or overridden via `[allow-kill-worktree]`.
@@ -65,6 +70,30 @@ ALLOW_DIRTY_RE = re.compile(r"(?i)(?:\[allow-dirty\]|\bразреши\s+гряз
 ALLOW_KILL_WORKTREE_RE = re.compile(
     r"(?i)(?:\[allow[-_\s]?kill[-_\s]?worktree\]|\bразреши\s+удалить\s+worktree\b)"
 )
+ALLOW_BRANCH_DELETE_RE = re.compile(
+    r"(?i)(?:\[allow[-_\s]?branch[-_\s]?delete\]|\bразреши\s+удалени\w*\s+ветк\w*\b)"
+)
+SKIP_UNCOMMITTED_REMINDER_RE = re.compile(
+    r"(?i)(?:\[(?:keep[-_\s]?dirty|no[-_\s]?commit[-_\s]?reminder)\]|"
+    r"\b(?:черновик|не\s+коммить|без\s+коммита|оставь\s+(?:незакоммиченн\w*|как\s+черновик))\b)"
+)
+
+READONLY_AGENT_GIT_SUBCOMMANDS = frozenset({"status", "summary", "doctor", "-h", "--help"})
+_AGENT_GIT_VALUE_FLAGS = frozenset({"--repo", "--base", "--cleanup-base", "--prefix", "--runtime", "--format"})
+_AGENT_GIT_SUBCOMMAND_BOOL_FLAGS: dict[str, frozenset[str]] = {
+    "status": frozenset({"--no-conflicts", "--json", "-h", "--help"}),
+    "summary": frozenset({"--check-remote", "--check-prs", "--json", "-h", "--help"}),
+    "doctor": frozenset({"--json", "-h", "--help"}),
+}
+_AGENT_GIT_SUBCOMMAND_VALUE_FLAGS: dict[str, frozenset[str]] = {
+    "status": frozenset({"--repo", "--base"}),
+    "summary": frozenset({"--repo"}),
+    "doctor": frozenset({"--repo"}),
+}
+_BRANCH_DELETE_VALUE_FLAGS = frozenset({
+    "--format", "--sort", "--color", "--abbrev",
+    "--contains", "--no-contains", "--merged", "--no-merged", "--points-at",
+})
 
 ISOLATED_WORKSPACES = frozenset({"branch", "share"})
 SUBAGENT_CONVERSATION_ID_RE = re.compile(
@@ -132,17 +161,191 @@ def _nearest_existing_dir(path_str: str) -> Path | None:
         return None
 
 
+def lift_above_dot_git(path: Path) -> Path:
+    """If path is or lies inside a `.git` segment, return its parent above `.git`."""
+    parts = path.parts
+    for idx, part in enumerate(parts):
+        if part == ".git":
+            return Path("/") if idx == 0 else Path(*parts[:idx])
+    return path
+
+
 def _git_probe_dir(path_str: str) -> Path | None:
     cur = _nearest_existing_dir(path_str)
     if cur is None:
         return None
-    parts = cur.parts
-    if ".git" in parts:
-        idx = parts.index(".git")
-        cur = Path(*parts[:idx]) if idx > 0 else cur.parent
-        while not cur.exists() and cur != cur.parent:
-            cur = cur.parent
+    cur = lift_above_dot_git(cur)
+    while not cur.exists() and cur != cur.parent:
+        cur = cur.parent
     return cur if cur.is_dir() else None
+
+
+def is_readonly_agent_git_tokens(tokens: list[str]) -> bool:
+    """Return True only for strictly read-only `agent-git` calls or `inspect-branches.py`."""
+    if not tokens:
+        return False
+    idx = 0
+    while idx < len(tokens) and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", tokens[idx]):
+        idx += 1
+    if idx >= len(tokens):
+        return False
+
+    head = Path(tokens[idx]).name
+    rest = tokens[idx + 1 :]
+    if head in ("python", "python3"):
+        pos = 0
+        while pos < len(rest) and rest[pos].startswith("-"):
+            if rest[pos] in ("-c", "-m"):
+                return False
+            pos += 1
+        if pos >= len(rest):
+            return False
+        head = Path(rest[pos]).name
+        rest = rest[pos + 1 :]
+
+    if head == "inspect-branches.py":
+        return True
+    if head != "agent-git":
+        return False
+
+    pos = 0
+    while pos < len(rest):
+        tok = rest[pos]
+        if tok in ("-h", "--help"):
+            return True
+        if tok in ("status", "summary", "doctor"):
+            sub = tok
+            tail = rest[pos + 1 :]
+            bool_flags = _AGENT_GIT_SUBCOMMAND_BOOL_FLAGS[sub]
+            val_flags = _AGENT_GIT_SUBCOMMAND_VALUE_FLAGS[sub]
+            t_idx = 0
+            while t_idx < len(tail):
+                arg = tail[t_idx]
+                if arg in bool_flags:
+                    t_idx += 1
+                    continue
+                if arg in val_flags:
+                    if t_idx + 1 >= len(tail):
+                        return False
+                    t_idx += 2
+                    continue
+                if any(arg.startswith(f + "=") for f in val_flags):
+                    t_idx += 1
+                    continue
+                return False
+            return True
+        if tok in _AGENT_GIT_VALUE_FLAGS:
+            if pos + 1 >= len(rest):
+                return False
+            pos += 2
+            continue
+        if any(tok.startswith(flag + "=") for flag in _AGENT_GIT_VALUE_FLAGS):
+            pos += 1
+            continue
+        return False
+    return False
+
+
+def _is_branch_delete_flag(arg: str) -> bool:
+    if arg in ("-d", "-D", "--delete"):
+        return True
+    if arg.startswith("-") and not arg.startswith("--") and len(arg) > 2:
+        chars = set(arg[1:])
+        return bool(chars & {"d", "D"}) and chars <= {"d", "D", "f", "r", "q", "v"}
+    return False
+
+
+def extract_direct_task_branch_deletes(tokens: list[str]) -> list[str]:
+    """Return managed task branch names (`agent/*`, `codex/*`) targeted by `git branch -d/-D/--delete`."""
+    sub, sub_args, _ = _extract_git_subcommand(tokens)
+    if sub != "branch":
+        return []
+    has_delete = False
+    positionals: list[str] = []
+    i = 0
+    after_dd = False
+    while i < len(sub_args):
+        arg = sub_args[i]
+        if after_dd:
+            positionals.append(arg)
+            i += 1
+            continue
+        if arg == "--":
+            after_dd = True
+            i += 1
+            continue
+        if _is_branch_delete_flag(arg):
+            has_delete = True
+            i += 1
+            continue
+        if arg in _BRANCH_DELETE_VALUE_FLAGS:
+            i += 2
+            continue
+        if arg.startswith("-"):
+            i += 1
+            continue
+        positionals.append(arg)
+        i += 1
+    if not has_delete:
+        return []
+    return [b for b in positionals if MANAGED_BRANCH_RE.match(b)]
+
+
+def check_git_branch_delete(cmd: str, *, allow_branch_delete: bool) -> str:
+    if os.environ.get("GIT_GUARD_STRICT_BRANCH_DELETE") == "0" or allow_branch_delete:
+        return ""
+    if not cmd or "branch" not in cmd or "git" not in cmd:
+        return ""
+    try:
+        for seg in _split_shell_segments(cmd):
+            targets = extract_direct_task_branch_deletes(seg)
+            if targets:
+                names = ", ".join(f"`{b}`" for b in targets)
+                return (
+                    f"[GIT-BRANCH-DELETE] Blocked direct `git branch -d/-D` on task branch(es) {names}. "
+                    "Use `agent-git close --branch <branch> --tip <SHA>` for guarded closure "
+                    "or pass `[allow-branch-delete]` for this turn."
+                )
+    except ValueError:
+        return ""
+    return ""
+
+
+def _find_dirty_repos(paths: list[str]) -> list[tuple[str, str]]:
+    exempt = _exempt_git_repos()
+    checked: set[str] = set()
+    dirty: list[tuple[str, str]] = []
+    for raw_path in paths:
+        probe = _git_probe_dir(raw_path)
+        if probe is None:
+            continue
+        try:
+            top = _run_git_check(probe, "rev-parse", "--show-toplevel")
+            if top.returncode != 0:
+                continue
+            repo_root = os.path.realpath(top.stdout.strip())
+            if not repo_root or repo_root in checked or repo_root in exempt:
+                continue
+            checked.add(repo_root)
+            st = _run_git_check(Path(repo_root), "status", "--porcelain=v1", "--untracked-files=all")
+            if st.returncode == 0 and st.stdout.strip():
+                sym = _run_git_check(Path(repo_root), "symbolic-ref", "--quiet", "--short", "HEAD")
+                branch = sym.stdout.strip() if sym.returncode == 0 else "detached HEAD"
+                dirty.append((repo_root, branch))
+        except (OSError, subprocess.SubprocessError):
+            continue
+    return dirty
+
+
+def format_uncommitted_reminder(dirty: list[tuple[str, str]]) -> str:
+    if not dirty:
+        return ""
+    parts = ", ".join(f"`{Path(repo).name}` (`{branch}`)" for repo, branch in dirty)
+    return (
+        f"[GIT-UNCOMMITTED] Uncommitted changes remain in {parts}. "
+        "Commit via `agent-git commit` or explicitly report intentional drafts to the user "
+        "(suppress with `[keep-dirty]`)."
+    )
 
 
 def _run_git_check(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
@@ -817,14 +1020,27 @@ def check_subagent_kill_guard(
 
 
 def handle_antigravity(payload: dict[str, Any]) -> dict[str, Any]:
-    if payload.get("hookEventName") != "PreToolUse":
+    event = payload.get("hookEventName")
+    artifact_dir = str(payload.get("artifactDirectoryPath") or "")
+    tx = _parse_antigravity_transcript(str(payload.get("transcriptPath") or ""), artifact_dir)
+    user_text = tx["user_text"]
+
+    if event == "Stop":
+        if (
+            os.environ.get("GIT_GUARD_UNCOMMITTED_REMINDER") == "0"
+            or payload.get("stop_hook_active")
+            or SKIP_UNCOMMITTED_REMINDER_RE.search(user_text)
+        ):
+            return {}
+        dirty = _find_dirty_repos(tx["mutated_paths"])
+        msg = format_uncommitted_reminder(dirty)
+        return {"systemMessage": msg} if msg else {}
+
+    if event != "PreToolUse":
         return {}
     tc = payload.get("toolCall") if isinstance(payload.get("toolCall"), dict) else {}
     tname = str(tc.get("name", ""))
     args = tc.get("args") if isinstance(tc.get("args"), dict) else {}
-    artifact_dir = str(payload.get("artifactDirectoryPath") or "")
-    tx = _parse_antigravity_transcript(str(payload.get("transcriptPath") or ""), artifact_dir)
-    user_text = tx["user_text"]
 
     if tname in ("manage_subagents", "swarm"):
         kill_err = check_subagent_kill_guard(
@@ -846,6 +1062,12 @@ def handle_antigravity(payload: dict[str, Any]) -> dict[str, Any]:
         )
         if prune_err:
             return {"decision": "deny", "reason": prune_err}
+        del_err = check_git_branch_delete(
+            cmd,
+            allow_branch_delete=bool(ALLOW_BRANCH_DELETE_RE.search(user_text)),
+        )
+        if del_err:
+            return {"decision": "deny", "reason": del_err}
         trailer = os.environ.get("GIT_GUARD_TRAILER") or DEFAULT_ANTIGRAVITY_TRAILER
         attr_err = check_git_commit_attribution(
             cmd,
@@ -948,7 +1170,7 @@ def _observe_start_work(reply: Any, admitted: dict[str, str]) -> None:
 
 def handle_codex(payload: dict[str, Any], state_dir: Path | None = None) -> dict[str, Any]:
     event = payload.get("hook_event_name")
-    if event not in ("UserPromptSubmit", "PreToolUse", "PostToolUse"):
+    if event not in ("UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop"):
         return {}
     session_id = payload.get("session_id")
     turn_id = payload.get("turn_id")
@@ -977,6 +1199,8 @@ def handle_codex(payload: dict[str, Any], state_dir: Path | None = None) -> dict
                     "allow_prune": bool(is_user and ALLOW_PRUNE_RE.search(prompt)),
                     "allow_main_edit": bool(is_user and ALLOW_MAIN_EDIT_RE.search(prompt)),
                     "allow_dirty": bool(is_user and ALLOW_DIRTY_RE.search(prompt)),
+                    "allow_branch_delete": bool(is_user and ALLOW_BRANCH_DELETE_RE.search(prompt)),
+                    "skip_uncommitted_reminder": bool(is_user and SKIP_UNCOMMITTED_REMINDER_RE.search(prompt)),
                 }
                 conn.execute("INSERT OR REPLACE INTO flags VALUES (?,?,?)", (turn_key, now, json.dumps(flags)))
                 return {}
@@ -985,6 +1209,24 @@ def handle_codex(payload: dict[str, Any], state_dir: Path | None = None) -> dict
             flags = json.loads(row_f[0]) if row_f else {}
             row_a = conn.execute("SELECT data FROM admitted WHERE scope=?", (scope_key,)).fetchone()
             admitted: dict[str, str] = json.loads(row_a[0]) if row_a else {}
+
+            if event == "Stop":
+                if (
+                    os.environ.get("GIT_GUARD_UNCOMMITTED_REMINDER") == "0"
+                    or payload.get("stop_hook_active")
+                    or flags.get("skip_uncommitted_reminder")
+                ):
+                    return {}
+                cwd = str(payload.get("cwd") or "")
+                if not cwd or not admitted:
+                    return {}
+                dirty = [
+                    (repo, branch)
+                    for repo, branch in _find_dirty_repos([cwd])
+                    if digest(repo) in admitted
+                ]
+                msg = format_uncommitted_reminder(dirty)
+                return {"systemMessage": msg} if msg else {}
 
             if event == "PostToolUse":
                 if payload.get("tool_name") == "Bash":
@@ -1008,6 +1250,12 @@ def handle_codex(payload: dict[str, Any], state_dir: Path | None = None) -> dict
                 )
                 if prune_err:
                     return _codex_deny(prune_err)
+                del_err = check_git_branch_delete(
+                    cmd,
+                    allow_branch_delete=bool(flags.get("allow_branch_delete")),
+                )
+                if del_err:
+                    return _codex_deny(del_err)
                 trailer = os.environ.get("GIT_GUARD_TRAILER") or DEFAULT_CODEX_TRAILER
                 attr_err = check_git_commit_attribution(
                     cmd,

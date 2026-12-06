@@ -5,8 +5,8 @@ target_root: "skills"
 
 skills:
   - name: fpf-work-guide
-    mode: auto
-    reason: "Public copy can be generated from the local working skill after generated artifacts and private markers are removed."
+    mode: curated
+    reason: "Public copy preserves the portable cross-platform protocol 2.0 contract without host-specific paths or personal MCP-first bundle overrides; review diffs before promoting local changes."
   - name: doc-to-md
     mode: curated
     reason: "Public copy includes reviewed publication docs, optional workflow boundaries, plugin packaging, and local-policy separation; do not overwrite mechanically without manual diff review."

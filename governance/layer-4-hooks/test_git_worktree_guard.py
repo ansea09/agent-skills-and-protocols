@@ -430,5 +430,115 @@ class PreCommitSampleTests(unittest.TestCase):
         self.assertIn("Forbidden generated artifact", res_ds.stderr)
 
 
+class BranchDeleteReadonlyAndStopReminderTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.root = Path(self._tmp.name).resolve()
+        self.tx = self.root / "transcript.jsonl"
+        self.artifacts = self.root / "artifacts"
+        self.artifacts.mkdir()
+        self.state_dir = self.root / "state"
+
+    def test_is_readonly_agent_git_tokens_rejects_mutating_doctor_flag(self) -> None:
+        self.assertTrue(g.is_readonly_agent_git_tokens(["agent-git", "status"]))
+        self.assertTrue(g.is_readonly_agent_git_tokens(["agent-git", "status", "--repo", "/tmp/r", "--json", "--no-conflicts"]))
+        self.assertTrue(g.is_readonly_agent_git_tokens(["agent-git", "summary", "--check-remote", "--check-prs"]))
+        self.assertTrue(g.is_readonly_agent_git_tokens(["agent-git", "doctor", "--repo=/tmp/r", "--json"]))
+        self.assertTrue(g.is_readonly_agent_git_tokens(["agent-git", "--help"]))
+        self.assertTrue(g.is_readonly_agent_git_tokens(["python3", "-B", "/path/inspect-branches.py"]))
+        self.assertFalse(g.is_readonly_agent_git_tokens(["agent-git", "doctor", "--apply-recommended-git-config"]))
+        self.assertFalse(g.is_readonly_agent_git_tokens(["agent-git", "doctor", "--json", "--apply-recommended-git-config"]))
+        self.assertFalse(g.is_readonly_agent_git_tokens(["agent-git", "status", "--unknown-flag"]))
+        self.assertFalse(g.is_readonly_agent_git_tokens(["agent-git", "close", "--branch", "codex/x"]))
+
+    def test_lift_above_dot_git(self) -> None:
+        self.assertEqual(g.lift_above_dot_git(Path("/repo/.git/hooks/pre-commit")), Path("/repo"))
+        self.assertEqual(g.lift_above_dot_git(Path("/repo/src/a.py")), Path("/repo/src/a.py"))
+
+    def test_branch_delete_guard_antigravity_and_codex(self) -> None:
+        _write_transcript(self.tx, [{"type": "USER_INPUT", "source": "USER_EXPLICIT", "content": "Clean up"}])
+        res = g.handle({
+            "hookEventName": "PreToolUse",
+            "transcriptPath": str(self.tx),
+            "artifactDirectoryPath": str(self.artifacts),
+            "toolCall": {"name": "run_command", "args": {"CommandLine": "git branch -d agent/antigravity/foo"}},
+        })
+        self.assertEqual(res["decision"], "deny")
+        self.assertIn("[GIT-BRANCH-DELETE]", res["reason"])
+
+        # Non-task branch is allowed
+        res_other = g.handle({
+            "hookEventName": "PreToolUse",
+            "transcriptPath": str(self.tx),
+            "artifactDirectoryPath": str(self.artifacts),
+            "toolCall": {"name": "run_command", "args": {"CommandLine": "git branch -d feature/demo"}},
+        })
+        self.assertEqual(res_other["decision"], "allow")
+
+        # Override allows direct delete for current turn
+        _write_transcript(self.tx, [{"type": "USER_INPUT", "source": "USER_EXPLICIT", "content": "[allow-branch-delete] ok"}])
+        res_ok = g.handle({
+            "hookEventName": "PreToolUse",
+            "transcriptPath": str(self.tx),
+            "artifactDirectoryPath": str(self.artifacts),
+            "toolCall": {"name": "run_command", "args": {"CommandLine": "git branch -D codex/old"}},
+        })
+        self.assertEqual(res_ok["decision"], "allow")
+
+        # Codex mode
+        base = {"session_id": "s1", "turn_id": "t1"}
+        g.handle({**base, "hook_event_name": "UserPromptSubmit", "prompt": "delete"}, state_dir=self.state_dir)
+        res_c = g.handle({
+            **base,
+            "hook_event_name": "PreToolUse",
+            "tool_name": "Bash",
+            "tool_input": {"command": "git branch -d codex/old"},
+        }, state_dir=self.state_dir)
+        self.assertEqual(res_c["hookSpecificOutput"]["permissionDecision"], "deny")
+        self.assertIn("[GIT-BRANCH-DELETE]", res_c["hookSpecificOutput"]["permissionDecisionReason"])
+
+    def test_stop_uncommitted_reminder_antigravity_and_codex(self) -> None:
+        repo = _init_repo(self.root, "dirty-repo", branch="main")
+        subprocess.run(["git", "checkout", "-b", "agent/antigravity/demo"], cwd=repo, check=True, capture_output=True)
+        (repo / "README.md").write_text("edited\n", encoding="utf-8")
+
+        _write_transcript(self.tx, [
+            {"type": "USER_INPUT", "source": "USER_EXPLICIT", "content": "Edit file"},
+            {"type": "PLANNER_RESPONSE", "tool_calls": [{"name": "edit_file", "args": {"Path": str(repo / "README.md")}}]},
+            {"type": "GENERIC", "status": "DONE", "content": "Made 1 replacement"},
+        ])
+        res_stop = g.handle({
+            "hookEventName": "Stop",
+            "transcriptPath": str(self.tx),
+            "artifactDirectoryPath": str(self.artifacts),
+        })
+        self.assertIn("[GIT-UNCOMMITTED]", res_stop.get("systemMessage", ""))
+
+        # [keep-dirty] suppresses reminder
+        _write_transcript(self.tx, [
+            {"type": "USER_INPUT", "source": "USER_EXPLICIT", "content": "Оставь как черновик [keep-dirty]"},
+            {"type": "PLANNER_RESPONSE", "tool_calls": [{"name": "edit_file", "args": {"Path": str(repo / "README.md")}}]},
+            {"type": "GENERIC", "status": "DONE", "content": "Made 1 replacement"},
+        ])
+        self.assertEqual(g.handle({
+            "hookEventName": "Stop",
+            "transcriptPath": str(self.tx),
+            "artifactDirectoryPath": str(self.artifacts),
+        }), {})
+
+        # Codex Stop reminder after admitted apply_patch
+        base = {"session_id": "s2", "turn_id": "t2", "cwd": str(repo)}
+        g.handle({**base, "hook_event_name": "UserPromptSubmit", "prompt": "edit"}, state_dir=self.state_dir)
+        g.handle({
+            **base,
+            "hook_event_name": "PostToolUse",
+            "tool_name": "Bash",
+            "tool_response": f"START_WORK_STATUS=ready\nSTART_WORK_REPO={repo}\nSTART_WORK_BRANCH=agent/antigravity/demo\n",
+        }, state_dir=self.state_dir)
+        res_c_stop = g.handle({**base, "hook_event_name": "Stop"}, state_dir=self.state_dir)
+        self.assertIn("[GIT-UNCOMMITTED]", res_c_stop.get("systemMessage", ""))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
