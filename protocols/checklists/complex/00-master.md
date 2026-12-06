@@ -5,8 +5,10 @@ Protocol revision: 2.0. Shared rules:
 [source fidelity](../../04-source-fidelity.md), when its trigger applies.
 
 1. **C1. Define the question and result.** Specify constraints, success criteria,
-   consequences of error and material unknowns. Use E.22 when the evaluation
-   question itself needs clarification.
+   consequences of error and material unknowns. For evaluation or draft-review
+   requests (unless narrowed to a draft floor), use E.22 and C.16.P before
+   choosing metrics: fix the receiving use, an external target-class comparator
+   (not draft-vs-draft ranking) and `ProtectedQualities`.
 2. **C2. Prepare evidence and choose the profile.** Run the skill's gate,
    establish source versions, trust, reading mode and limits; name the specific
    reason for complex depth.
@@ -14,11 +16,14 @@ Protocol revision: 2.0. Shared rules:
    and relationships. Select viewpoints, routes and sources by the questions
    they must answer; order only actual result dependencies.
 4. **C4. Analyze or perform the authorized work.** Obtain evidence, compare
-   genuine alternatives/hypotheses where open, and perform authorized actions.
-   Keep recommendations provisional while their necessary checks are missing.
+   genuine alternatives/hypotheses where open (including refine-vs-redo when
+   source limits cap target quality), and perform authorized actions. Keep
+   recommendations provisional while their necessary checks are missing.
 5. **C5. Check and revise the affected result.** Test changes appropriately;
    check conclusions against evidence and material counterexamples; reconcile
-   viewpoints. Check source implications in both directions when mapping meanings.
+   viewpoints. Separate technical salvage/admission proxies from target value
+   (E.13) and verify `ProtectedQualities` were not degraded by local repairs.
+   Check source implications in both directions when mapping meanings.
 6. **C6. Present and stop.** Give the answer/result first, then material evidence,
    alternatives, consequences, limits and useful continuation. Preserve a
    replayable record when its intended use requires one.

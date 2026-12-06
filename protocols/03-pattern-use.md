@@ -60,7 +60,7 @@ useful result; it does not waive the selected pattern's applicable Solution.
 | R03 Performer and work | Who can, plans to or actually performs the work? | A.2, A.2.1, A.2.2, A.3.1, A.3.2, A.4, A.15, A.15.1, A.15.2, A.7 | Separate system, role/assignment, capability, method, description, plan and occurrence. Use A.13 and conditional F.6 for the actual attribution they govern. |
 | R04 Relations and naming | A vague relation/term hides different assertions | A.6 family via A.6.P, A.7, F.0.1, F.18 | Recover participants, source-local meaning and relation; name the understood object rather than choosing a label first. |
 | R05 Sources and evidence | A material claim relies on source content | F.1, A.2.4, A.10, A.2.6 | Claim, evidence-use position, source/version, scope and gap; one sufficient source can close the question. |
-| R06 Characteristics | Number, quality assessment or comparison | C.16.P, C.16, A.17, A.18, A.19 | Identify subject, characteristic, scale and comparison basis. C.16.P repairs an unclear expression; C.16 addresses measurement; A.19 addresses the space/predicates. |
+| R06 Characteristics | Number, quality assessment or comparison | C.16.P, C.16, A.17, A.18, A.19 | Identify subject, characteristic, scale and external comparison reference (C.16.P). Keep admission indicators/proxies separate from target quality (E.13); C.16 addresses measurement; A.19 addresses the space/predicates. |
 | R07 Time and change | Version, window, trend or dynamics changes use | C.27.TA, C.27, A.3.3, A.4, A.19 | Supported temporal statement; distinguish snapshot, trend and intervention-sensitive change. A.3.3 governs a dynamics model, not a procedure or log. |
 | R08 Hypotheses | Anomaly, opportunity or open explanatory question | B.5.2, B.5.2.0 | Preserve question/provenance; compare genuine rivals. For a preferred hypothesis use at least two plausibility criteria and a serious rival or justified absence. No unsupported probability ranking. |
 | R09 Causal support | Cause, intervention, prevention or counterfactual is relied on | C.28 | State question, available support, material threat and supported use; narrow an unsupported claim or label a hypothesis. |
@@ -71,7 +71,7 @@ useful result; it does not waive the selected pattern's applicable Solution.
 | R14 Reuse and revision | Basis changed or prior claim was too strong | E.11.PUR, A.10.1, A.16.2 | Qualified reuse or affected recheck; identify what is withdrawn, retained, limited or replaced and why. |
 | R15 Cross-source synthesis | Different conceptual bases require a joint result | F.0.1, F.1, F.0.2; F.9 when its relation is asserted | Supported synthesis proposal, retained difference or gap; acceptance is separate. F.0.2 is Draft in the adoption basis: check/disclose its actual status when used. |
 | R16 Conflicting FPF results | Same-scope applications support incompatible material conclusions | A.7.2, A.10, A.2.6 | Recover claims/grounds, distinguish scope differences from actual conflict, retain supported parts; newer/prestigious text does not automatically win. |
-| R17 Evaluation/improvement | Frame a review, improve iteratively or detect proxy substitution | E.22, E.23, E.13, A.11.OP, C.11.DUA | Named version, evaluation question, protected qualities and stopping condition. Changed versions must actually be reevaluated. |
+| R17 Evaluation/improvement | Frame a review, improve iteratively or detect proxy substitution | E.22, E.23, E.13, A.11.OP, C.11.DUA | Named version, receiving use, external target comparator, salvage-vs-target separation (E.22), protected qualities (E.13) and stopping condition. Changed versions must actually be reevaluated. |
 
 In R03 name the role after the actual method. An asserted work occurrence needs
 evidence, not just a class such as "a script run"; use C.3 when class/instance
@@ -87,6 +87,16 @@ and sufficiency criteria. In R13, editorial review is not evidence that a real
 reader understood the answer. In R15, source meanings must remain distinct
 unless their relationship is supported. A local naming difference alone does
 not require R16.
+
+In R06/R17, when asked to evaluate, diagnose or review a draft/artifact
+(unless the user explicitly narrowed the bar to a draft floor): (1) fix the
+receiving use and an external target-class comparator before choosing metrics or
+fixes rather than ranking supplied drafts only against each other (E.22,
+C.16.P); (2) separate minimal technical salvage (floor) from meeting the target
+standard, stating the refine-vs-redo fork when physical or architectural
+limits cap the source; (3) name the protected qualities (`ProtectedQualities`) a
+local repair must not degrade, and never report technical admission proxies as
+consumer value (E.13).
 
 When R05/R13/R15 transfers source conditions, apply
 [source fidelity](04-source-fidelity.md). Do not enable R15 merely because two
