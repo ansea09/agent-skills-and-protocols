@@ -96,6 +96,9 @@ AGE_GREEN_HOURS = 24.0
 AGE_YELLOW_HOURS = 72.0
 AGE_RED_HOURS = 168.0  # 7 days
 ANTIGRAVITY_RULE_BYTE_LIMIT = 24000
+WORKTREES_ROOT_ENV = "AGENT_GIT_WORKTREES_ROOT"
+RUNTIME_ZONE_DIRNAME = "40-tools-runtime"
+WORKTREES_POOL_DIRNAME = "worktrees"
 
 GH_FALLBACK_CANDIDATES: tuple[str, ...] = (
     "~/.local/bin/gh",
@@ -689,6 +692,23 @@ def repo_allows_host_paths(repo_root: str | Path) -> bool:
     return len(remotes) == 0
 
 
+def resolve_worktrees_container(
+    repo_root: str | Path,
+    *,
+    env: dict[str, str] | None = None,
+) -> Path:
+    """Resolve the isolated worktrees container for `repo_root`, preserving `<repo_name>` in Path.parts."""
+    root = Path(os.path.realpath(str(repo_root)))
+    env_map = os.environ if env is None else env
+    raw_override = (env_map.get(WORKTREES_ROOT_ENV) or "").strip()
+    if raw_override:
+        return Path(os.path.realpath(os.path.expanduser(raw_override))) / root.name
+    for ancestor in root.parents:
+        if (ancestor / RUNTIME_ZONE_DIRNAME).is_dir():
+            return ancestor / RUNTIME_ZONE_DIRNAME / WORKTREES_POOL_DIRNAME / root.name
+    return root.parent / f"{root.name}-worktrees"
+
+
 def discover_workspace_repos(workspace: str | Path, *, max_depth: int = 3) -> list[Path]:
     """Return working Git repositories under `<workspace>` (up to `max_depth` levels)."""
     ws = Path(os.path.realpath(str(workspace)))
@@ -706,6 +726,8 @@ def discover_workspace_repos(workspace: str | Path, *, max_depth: int = 3) -> li
             if not child.is_dir() or child.is_symlink():
                 continue
             if child.name in skip_names or child.name.endswith("-worktrees"):
+                continue
+            if cur.name == RUNTIME_ZONE_DIRNAME and child.name == WORKTREES_POOL_DIRNAME:
                 continue
             if (child / ".git").exists():
                 repos.append(child)

@@ -447,6 +447,63 @@ class AgentGitTests(unittest.TestCase):
         self.assertEqual(chk_mod.returncode, 0)
         self.assertEqual(json.loads(chk_mod.stdout)["warnings"], [])
 
+    def test_resolve_worktrees_container_pool_env_and_fallback(self) -> None:
+        ws = self.root / "ws"
+        (ws / "40-tools-runtime").mkdir(parents=True)
+        projects_dir = ws / "10-projects"
+        repo = _init_repo(projects_dir, "ai-operations-manager-public")
+
+        # 1. Workspace with 40-tools-runtime/ routes --isolated to 40-tools-runtime/worktrees/<repo>/<slug>
+        res = self._ag(repo, "start", "--slug", "iso-pool", "--agent", "antigravity", "--isolated", "--session-id", "s-pool")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        expected_wt = ws / "40-tools-runtime" / "worktrees" / "ai-operations-manager-public" / "iso-pool"
+        self.assertTrue(expected_wt.is_dir())
+        self.assertIn("ai-operations-manager-public", expected_wt.parts)
+        self.assertFalse((projects_dir / "ai-operations-manager-public-worktrees").exists())
+
+        # discover_workspace_repos skips 40-tools-runtime/worktrees/
+        discovered = lib.discover_workspace_repos(ws, max_depth=4)
+        self.assertEqual(discovered, [repo])
+
+        # agent-git doctor checks incoming symlinks in the centralized pool
+        doc_ok = self._ag(repo, "doctor", "--json", "--repo", str(repo))
+        self.assertEqual(doc_ok.returncode, 0, doc_ok.stdout + doc_ok.stderr)
+        by_name = {c["check"]: c for c in json.loads(doc_ok.stdout)["checks"]}
+        self.assertEqual(by_name["symlinks_to_temp_worktrees"]["status"], "pass")
+
+        # Close removes isolated worktree and branch cleanly
+        tip = _run(["git", "rev-parse", "HEAD"], cwd=expected_wt).stdout.strip()
+        cls = self._ag(
+            repo, "close", "--branch", "agent/antigravity/iso-pool", "--tip", tip, "--base", "main", "--session-id", "s-pool",
+        )
+        self.assertEqual(cls.returncode, 0, cls.stdout + cls.stderr)
+        self.assertFalse(expected_wt.exists())
+
+        # 2. AGENT_GIT_WORKTREES_ROOT overrides pool root while preserving <repo> segment
+        custom_root = self.root / "custom-pool"
+        env_override = {"AGENT_GIT_WORKTREES_ROOT": str(custom_root)}
+        res_env = self._ag(
+            repo, "start", "--slug", "iso-env", "--agent", "antigravity", "--isolated", "--session-id", "s-env",
+            env=env_override,
+        )
+        self.assertEqual(res_env.returncode, 0, res_env.stderr)
+        expected_env_wt = custom_root / "ai-operations-manager-public" / "iso-env"
+        self.assertTrue(expected_env_wt.is_dir())
+        self.assertIn("ai-operations-manager-public", expected_env_wt.parts)
+        cls_env = self._ag(
+            repo, "close", "--branch", "agent/antigravity/iso-env", "--tip", tip, "--base", "main", "--session-id", "s-env",
+            env=env_override,
+        )
+        self.assertEqual(cls_env.returncode, 0, cls_env.stdout + cls_env.stderr)
+        self.assertFalse(expected_env_wt.exists())
+
+        # 3. Repo outside any 40-tools-runtime ancestor falls back to <repo>-worktrees
+        outside_repo = _init_repo(self.root / "standalone", "plain-repo")
+        self.assertEqual(
+            lib.resolve_worktrees_container(outside_repo, env={}),
+            (self.root / "standalone" / "plain-repo-worktrees").resolve(),
+        )
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

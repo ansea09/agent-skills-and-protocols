@@ -279,6 +279,41 @@ class CloseBranchTests(unittest.TestCase):
         # Advisory only: worktree must still exist
         self.assertTrue(clean_wt.is_dir())
 
+    def test_inspect_reports_clean_merged_worktrees_in_central_pool_and_env_override(self):
+        pool_wt = self.root / "40-tools-runtime" / "worktrees" / self.repo.name / "done-pool"
+        pool_wt.parent.mkdir(parents=True)
+        outside_wt = self.root / "outside-wt-pool"
+
+        self.git("branch", "codex/outside-merged", self.base)
+        self.git("worktree", "add", str(pool_wt), TASK)
+        self.git("worktree", "add", str(outside_wt), "codex/outside-merged")
+
+        listing = subprocess.check_output([sys.executable, "-B", str(INSPECT),
+                                           "--repo", str(self.repo), "--base", "main"])
+        report = json.loads(listing)
+        self.assertEqual(report["status"], "checked", report["errors"])
+        clean_list = report["clean_merged_worktrees"]
+        self.assertEqual(len(clean_list), 1)
+        self.assertEqual(clean_list[0]["branch"], TASK)
+        self.assertEqual(Path(clean_list[0]["worktree_path"]).resolve(), pool_wt.resolve())
+
+        # Also recognize AGENT_GIT_WORKTREES_ROOT override
+        custom_root = self.root / "custom-wt-root"
+        env_wt = custom_root / self.repo.name / "done-env"
+        env_wt.parent.mkdir(parents=True)
+        self.git("branch", "codex/env-merged", self.base)
+        self.git("worktree", "add", str(env_wt), "codex/env-merged")
+
+        env = dict(os.environ, AGENT_GIT_WORKTREES_ROOT=str(custom_root))
+        listing_env = subprocess.check_output(
+            [sys.executable, "-B", str(INSPECT), "--repo", str(self.repo), "--base", "main"],
+            env=env,
+        )
+        report_env = json.loads(listing_env)
+        self.assertEqual(report_env["status"], "checked", report_env["errors"])
+        found_paths = {Path(item["worktree_path"]).resolve() for item in report_env["clean_merged_worktrees"]}
+        self.assertEqual(found_paths, {pool_wt.resolve(), env_wt.resolve()})
+
 
 if __name__ == "__main__":
     unittest.main()

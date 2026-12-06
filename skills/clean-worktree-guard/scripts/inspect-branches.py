@@ -113,7 +113,21 @@ def parse_worktrees(raw):
 
 
 def is_in_worktrees_container(wt_path):
-    return any(part.endswith("-worktrees") for part in Path(wt_path).parent.parts)
+    resolved = Path(os.path.realpath(str(wt_path)))
+    parent_parts = resolved.parent.parts
+    if any(part.endswith("-worktrees") for part in parent_parts):
+        return True
+    if any(
+        parent_parts[i] == "40-tools-runtime" and parent_parts[i + 1] == "worktrees"
+        for i in range(len(parent_parts) - 1)
+    ):
+        return True
+    raw_env = os.environ.get("AGENT_GIT_WORKTREES_ROOT", "").strip()
+    if raw_env:
+        env_root = Path(os.path.realpath(os.path.expanduser(raw_env)))
+        if env_root in resolved.parents:
+            return True
+    return False
 
 
 def is_clean_worktree(git, wt_path):
@@ -298,7 +312,8 @@ def inspect(args):
                              "If -d refuses, investigate; do not replace it with -D."],
             })
 
-        # Advisory-only summary of clean, unlocked linked worktrees in *-worktrees/
+        # Advisory-only summary of clean, unlocked linked worktrees in worktree pools
+        # (40-tools-runtime/worktrees/<repo>/, AGENT_GIT_WORKTREES_ROOT, or legacy *-worktrees/)
         # whose branch tip is already incorporated into both recorded base tips.
         if not only_branches:
             repo_real = os.path.realpath(args.repo)

@@ -15,7 +15,7 @@ scripts/agent-git start --slug <task-slug> --scope <any|infra|skill:name>
 scripts/agent-git start --slug <task-slug> --isolated --bootstrap-venv
 ```
 
-`agent-git start` creates or selects a faceted task branch `agent/<runtime>/<task-slug>` (for example `agent/antigravity/readme-update` or `agent/codex/readme-update`; pass `--legacy-prefix` for `codex/<task-slug>`), records a local `WorktreeLease` (`.git/.../agent-lease.json`), and reports `WIP`, `Branch Age`, and in-memory merge conflicts (`git merge-tree --write-tree`).
+`agent-git start` creates or selects a faceted task branch `agent/<runtime>/<task-slug>` (for example `agent/antigravity/readme-update` or `agent/codex/readme-update`; pass `--legacy-prefix` for `codex/<task-slug>`), records a local `WorktreeLease` (`.git/.../agent-lease.json`), and reports `WIP`, `Branch Age`, and in-memory merge conflicts (`git merge-tree --write-tree`). When `--isolated` is passed, it creates the linked worktree under `40-tools-runtime/worktrees/<repo>/<slug>` (override via `AGENT_GIT_WORKTREES_ROOT`, fallback `<repo>-worktrees/<slug>`).
 
 For commits, three-tier closure, and mandatory output summaries:
 
@@ -126,7 +126,7 @@ before applying its mandatory admission checks. Missing Python 3, an unreadable 
 inspection is unavailable/unknown, not that no obsolete branches exist. The
 scanner uses the Python 3 standard library. The pre-edit inventory has a 10-second read budget. The finisher's targeted inspection allows up to 60 seconds for its named branch(es).
 
-The JSON report also includes an advisory-only `clean_merged_worktrees` list for clean, unlocked, non-prunable linked worktrees inside `*-worktrees/` whose `codex/*` tip is already incorporated into both recorded base tips. These worktrees are never removed automatically.
+The JSON report also includes an advisory-only `clean_merged_worktrees` list for clean, unlocked, non-prunable linked worktrees inside `40-tools-runtime/worktrees/<repo>/`, `AGENT_GIT_WORKTREES_ROOT`, or legacy `*-worktrees/` whose `codex/*` tip is already incorporated into both recorded base tips. These worktrees are never removed automatically.
 
 Treat its output as a dated proposal, not a decision that a branch is obsolete:
 

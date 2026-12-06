@@ -6,7 +6,7 @@ Pre-edit Git worktree admission gate, read-only merged branch/worktree scanner, 
 
 - `scripts/agent-git` (+ `scripts/agent_git_lib.py`) — unified CLI orchestrator (`start`, `commit`, `check-staged`, `close`, `status`, `summary`, `doctor`) with faceted branch naming `agent/<runtime>/<slug>` (backward-compatible with `codex/<slug>`), `WorktreeLease`, sandbox-safe staged hygiene checks, local-only repo closure, and in-memory conflict detection.
 - `scripts/start-work.sh` — blocks edits in dirty worktrees or detached HEAD and creates/selects a managed task branch (`agent/<runtime>/<slug>` or `codex/<slug>`) from a clean protected branch (never auto-stashes or resets).
-- `scripts/inspect-branches.py` — read-only inventory of merged local task branches (`agent/*/*`, `codex/*`) and clean, unlocked linked worktrees in `*-worktrees/` (`clean_merged_worktrees`). Never fetches or deletes.
+- `scripts/inspect-branches.py` — read-only inventory of merged local task branches (`agent/*/*`, `codex/*`) and clean, unlocked linked worktrees in `40-tools-runtime/worktrees/<repo>/`, `AGENT_GIT_WORKTREES_ROOT`, or legacy `*-worktrees/` (`clean_merged_worktrees`). Never fetches or deletes.
 - `scripts/finish-branch.py` — safely deletes one verified merged task branch or an approved batch (`--batch-json <path|->`) after checking `HEAD == base` (`head_not_on_base_branch`), live remote base (`git ls-remote`), and exact tip SHA under a `reference-transaction` hook. Never uses `git branch -D`.
 
 ## Prerequisites

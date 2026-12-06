@@ -105,7 +105,8 @@ def _cmd_start(args: argparse.Namespace) -> int:
 
     # Isolated linked worktree path
     if args.isolated:
-        wt_container = root.parent / f"{root.name}-worktrees"
+        primary_root = Path(os.path.realpath(worktrees[0]["path"])) if worktrees else root
+        wt_container = lib.resolve_worktrees_container(primary_root)
         safe_dir = lib.sanitize_slug(args.slug or target_branch.replace("/", "-"))
         wt_path = wt_container / safe_dir
         if wt_path.exists():
@@ -585,16 +586,25 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         else:
             add_check(f"{label_prefix}worktree_leases", "pass", "no zombie or expired agent-lease.json files")
 
-    # 4. Symlink check for any temporary *-worktrees directories next to current repo
+    # 4. Symlink check for any temporary worktrees directories (centralized pool + legacy)
     try:
         root = lib.repo_toplevel(args.repo)
-        wt_container = root.parent / f"{root.name}-worktrees"
-        if wt_container.is_dir():
-            sym = lib.find_incoming_symlinks(wt_container)
-            if sym["hits"]:
-                add_check("symlinks_to_temp_worktrees", "fail", f"{len(sym['hits'])} symlinks point into {wt_container}")
-            else:
-                add_check("symlinks_to_temp_worktrees", "pass", f"no permanent symlinks into {wt_container}")
+        wt_list = lib.parse_worktrees(root)
+        primary_root = Path(os.path.realpath(wt_list[0]["path"])) if wt_list else root
+        containers = []
+        for cand in (
+            lib.resolve_worktrees_container(primary_root),
+            primary_root.parent / f"{primary_root.name}-worktrees",
+        ):
+            if cand not in containers:
+                containers.append(cand)
+        for wt_container in containers:
+            if wt_container.is_dir():
+                sym = lib.find_incoming_symlinks(wt_container)
+                if sym["hits"]:
+                    add_check("symlinks_to_temp_worktrees", "fail", f"{len(sym['hits'])} symlinks point into {wt_container}")
+                else:
+                    add_check("symlinks_to_temp_worktrees", "pass", f"no permanent symlinks into {wt_container}")
     except RuntimeError:
         pass
 
@@ -620,7 +630,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_start.add_argument("--base", default="")
     p_start.add_argument("--branch-prefix", default="")
     p_start.add_argument("--legacy-prefix", action="store_true", help="Use legacy codex/<slug> instead of agent/<runtime>/<slug>")
-    p_start.add_argument("--isolated", action="store_true", help="Create an isolated linked worktree in <repo>-worktrees/<slug>")
+    p_start.add_argument(
+        "--isolated",
+        action="store_true",
+        help="Create an isolated linked worktree in 40-tools-runtime/worktrees/<repo>/<slug> (override via AGENT_GIT_WORKTREES_ROOT, fallback <repo>-worktrees/<slug>)",
+    )
     p_start.add_argument("--bootstrap-venv", action="store_true", help="Clone .venv via APFS CoW on macOS into new isolated worktree")
     p_start.add_argument("--session-id", default="")
     p_start.add_argument("--dry-run", action="store_true")
