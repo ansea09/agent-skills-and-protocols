@@ -222,6 +222,8 @@ Then load only the required files from that same source:
 6. Execute its required checks. Keep execution (`done`, `not_applicable: reason`,
    `blocked: reason`) separate from check outcome (satisfied, violated, unknown).
 
+After context compaction (`CHECKPOINT` / `CONTEXT_SUMMARY`) within the same session, if the summary already records the verified protocol registry (`FPF_PROTOCOLS_REGISTRY_PATH` / revision and digest) and the FPF source edition (`FPF_SPEC_SOURCE_COMMIT`, MCP snapshot, or pinned Suite commit) and work continues in the same contour (refinement, retrospective, commit, or task handoff), do not re-read full `SKILL.md` or `01..04.md` files; re-read selectively only the specific checklist or pattern needed for a new decision. If a new subject topic starts or the protocol revision/source edition changes, re-verify the gate and read only the changed or missing material.
+
 Use simple-medium for bounded low-risk work with sufficient evidence. Use
 complex when material risk, ambiguity, source conflict, competing viewpoints,
 architecture or significant change requires it. One current source alone does
