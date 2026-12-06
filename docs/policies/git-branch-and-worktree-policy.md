@@ -1,21 +1,21 @@
-# Политика управления Git-ветками и worktree для ИИ-агентов (Codex, Antigravity, Claude Code)
+# Политика управления Git-ветками и worktree для ИИ-агентов (Antigravity и Codex)
 
-Версия: `2.2` от `2026-12-05`  
-Статус: действующая сквозная политика (Слой 1 — канонический источник истины)  
+Версия: `2.3` от `2026-12-06`  
+Статус: действующая сквозная политика (страта `X1` — канонический источник истины; для внешнего публичного адаптера `claude-code/` действует отдельный статус в `claude-code/README.md`)  
 Методическая опора: **DORA** (*Trunk-Based Development*, *Working in Small Batches*, *Accelerate State of DevOps 2024*, *State of AI-assisted Software Development 2025*), Мартин Фаулер (*Patterns for Managing Source Code Branches*), официальные практики изоляции параллельных ИИ-агентов через `git worktree`, **AI Operations Manager** (`OM.G09`, `OM.P05`, `OM.P12`), **FPF** (`A.21`, `04-source-fidelity`), а также навыки `clean-worktree-guard` и `release-coordination`.
 
 ---
 
-## 0. Место документа в информационной архитектуре агентов
+## 0. Место документа в трёхосевой информационной архитектуре (`X × Y × Z`)
 
-Эта политика выше любого отдельного навыка (`skill`) и хранится в одном каноническом файле без копирования полного текста в другие места (полная схема слоёв — в [agent-governance-information-architecture.md](../agent-governance-information-architecture.md), единая точка входа по публичным артефактам всех 4 слоёв — в [governance/README.md](../../governance/README.md)):
+Эта политика выше любого отдельного навыка (`X4`) и хранится в одном каноническом файле без копирования полного текста в другие места (полная матрица `X × Y × Z` из 11 страт — в [agent-governance-information-architecture.md](../agent-governance-information-architecture.md) `v2.0`, точка входа по публичным артефактам — в [governance/README.md](../../governance/README.md)):
 
-| Слой | Публичный артефакт | Назначение и момент загрузки |
+| Страта | Публичный артефакт | Назначение и момент загрузки |
 | --- | --- | --- |
-| **1. Каноническая политика** | Настоящий документ (`docs/policies/git-branch-and-worktree-policy.md`) | Полные нормы, пороги DORA, трёхуровневый контур уборки и матрица ревизии. Читается при ревизии веток, конфликтах, настройке среды и спорных решениях. |
-| **2. Всегда включённые правила (`Always-On Rules`)** | Шаблоны [governance/layer-2-rules/](../../governance/layer-2-rules/) (`AGENTS.git.md`, `antigravity-rules-git.md`) | Короткий входной блок (10–15 строк) с безусловными стоп-правилами, требованием выходной Git-сводки и прямой ссылкой сюда. Загружается на нулевом ходу каждой сессии. |
-| **3. Исполняемые навыки (`Skills`)** | [skills/clean-worktree-guard/](../../skills/clean-worktree-guard/) (+ плагин [plugins/clean-worktree-guard/](../../plugins/clean-worktree-guard/)) и контур `release-coordination` | Конкретные скрипты и пошаговые процедуры (`start-work.sh`, `inspect-branches.py`, `finish-branch.py`, сверка `gh pr list --state open` при релизе), вызываемые по требованию и ссылающиеся на эту политику. |
-| **4. Детерминированная страховка (`Hooks`)** | Переносимый хук [governance/layer-4-hooks/](../../governance/layer-4-hooks/) (`git_worktree_guard.py`, `pre-commit.sample`, `pre-push.sample`) | Автоматическая блокировка коммитов без трейлера `Co-Authored-By`, сессионная блокировка первой правки в грязном дереве или на защищённой ветке/`detached HEAD` (кроме явно заданного списка исключённых репозиториев), запрет `git worktree prune` в песочнице и fail-closed проверка `pre-commit`/`pre-push` по `A.21`. |
+| **`X1` (Каноническая политика)** | Настоящий документ (`docs/policies/git-branch-and-worktree-policy.md`) | Полные нормы, пороги DORA, замочная семантика `WorktreeLease`, классы публичности репозиториев, трёхуровневый контур уборки и матрица ревизии. |
+| **`X2` (Always-On правила)** | Шаблоны [governance/layer-2-rules/](../../governance/layer-2-rules/) (`AGENTS.git.md`, `antigravity-rules-git.md`) | Короткий маршрутный блок (10–15 строк по правилу выселения `FF-5`) со ссылкой сюда и ключами отмены. Загружается на нулевом ходу каждой сессии. |
+| **`X4` + `Y4` (Навык и CLI-фасад)** | [skills/clean-worktree-guard/](../../skills/clean-worktree-guard/) (`agent-git`, `start-work.sh`, `inspect-branches.py`, `finish-branch.py`) и `release-coordination` | Исполняемый оркестратор `agent-git start/commit/close/status/summary/doctor` и пошаговые процедуры, вызываемые по требованию. |
+| **`Y2–Y3` + `Y5` (Детерминированные гейты)** | Переносимый хук [governance/layer-4-hooks/](../../governance/layer-4-hooks/) (`git_worktree_guard.py`, `pre-commit.sample`, `pre-push.sample`) | Сессионная блокировка на гейте `G2` (`PreToolUse`) по состоянию ветки, чистоте дерева и замку `WorktreeLease`; блокировка коммитов без трейлера `Co-Authored-By`, `git worktree prune` в песочнице и fail-closed проверки `pre-commit`/`pre-push` по классу публичности репозитория (`A.21`). |
 
 ---
 
@@ -42,10 +42,13 @@
 2. **Единственная базовая ветка и штатное состояние основного worktree.**
    - В каждом Git-репозитории обязана существовать ровно одна базовая ветка (`main`, либо `master` в унаследованных проектах). Репозитории без базовой ветки не допускаются.
    - Вне активной правки основной worktree репозитория чист и стоит на `main`/`master`. **Оставлять основной worktree в `detached HEAD` запрещено.**
-3. **Фасетный префикс задачных веток (с обратной совместимостью).**
-   - Основной формат новых веток через `agent-git start`: **`agent/<runtime>/<task-slug>`** (например, `agent/antigravity/<slug>`, `agent/codex/<slug>`, `agent/claude/<slug>` — короткий ASCII-идентификатор в `kebab-case`).
-   - Прежний формат `codex/<task-slug>` остаётся полностью поддерживаемым всеми скриптами (`agent-git`, `start-work.sh`, `inspect-branches.py`, `finish-branch.py`) и хуками Слоя 4.
-4. **Запрет постоянных симлинков во временные worktree.**
+3. **Фасетный префикс задачных веток как первичный стандарт (с обратной совместимостью).**
+   - Первичный формат всех новых задачных веток через `agent-git start`: **`agent/<runtime>/<task-slug>`** (для живых рантаймов — `agent/antigravity/<slug>`, `agent/codex/<slug>`; короткий ASCII-идентификатор в `kebab-case`).
+   - Прежний формат `codex/<task-slug>` (и исторические ветки `agent/claude/<slug>`) остаётся поддерживаемым как совместимый legacy-алиас в скриптах (`agent-git`, `start-work.sh`, `inspect-branches.py`, `finish-branch.py`) и хуках `Y2–Y5`, но не используется по умолчанию для новых задач.
+4. **Классы публичности репозиториев (`public` vs `local-private`).**
+   - **`public`** (репозитории с публичным `remote` или переносимые пакеты вроде `codex-skills-and-protocols`): `agent-git check-staged`, `pre-commit` и `pre-push` жёстко блокируют локальные абсолютные пути машины (`/Users/<user>/...`, `/home/<user>/...`, `C:\Users\<user>\...`), `.DS_Store`, `__pycache__` и личные секреты.
+   - **`local-private`** (локальные репозитории без публичного `remote` или с явной пометкой приватного оверлея — например, локальный оверлей конфигурации или приватный журнал ретроспектив): локальные пути хоста внутри файлов допускаются, при этом запрет на байткод, `.DS_Store` и случайные секреты сохраняется. Автоопределение класса опирается на наличие публичного `remote` / конфигурацию репозитория, чтобы исключить ложные блокировки `agent-git commit` в приватных оверлеях.
+5. **Запрет постоянных симлинков во временные worktree.**
    - Постоянные симлинки установленных навыков и инструментов (`~/.codex/skills/*`, каталоги плагинов, `~/.local/bin/*`) никогда не направляются во временные linked worktree (`workspaces/*`, `*-worktrees/*`, `~/.codex/worktrees/*`).
    - Допустимые цели симлинка: основной каталог репозитория (на `main`) или неизменяемый каталог установленного релиза (`~/.local/share/<pkg>/releases/<version>`).
 
@@ -53,8 +56,9 @@
 
 ## 3. Вход в задачу и границы изоляции `git worktree`
 
-1. **Обязательный вход через `agent-git start` (или `start-work.sh`) и `WorktreeLease`.**
-   - До первой правки любого файла в Git-репозитории агент запускает `agent-git start --slug <task-slug> --scope <any|infra|skill:name>` (при параллельной задаче — с `--isolated [--bootstrap-venv]`). Скрипт записывает локальный `.git/.../agent-lease.json` (`WorktreeLease` с TTL, рантаймом и хэшем сессии), позволяя `agent-git status` отличать **активную соседнюю сессию** от **осиротевшего дерева после обрыва (`OM.P12`)**.
+1. **Обязательный вход через `agent-git start` и замочная семантика `WorktreeLease` на гейте `G2`.**
+   - До первой правки любого файла в Git-репозитории агент запускает `agent-git start --slug <task-slug> --scope <any|infra|skill:name>` (при параллельной задаче — с `--isolated [--bootstrap-venv]`). Скрипт записывает локальный `.git/.../agent-lease.json` (`WorktreeLease` с полями `runtime`, `session_id`, `branch`, `acquired_at`, `ttl_seconds`).
+   - **Замочный контракт (`mutex`) на `G2` (`PreToolUse` / `Y2–Y5`):** `WorktreeLease` работает не как пассивный лог, а как активный замок. Если в целевом worktree существует действующая (не истёкшая по TTL) аренда **другого** рантайма или другой сессии, и `agent-git start` (даже на чистом дереве), и гейт `G2` на первую правку блокируют запись с диагностикой владельца аренды и предложением создать отдельный `--isolated` linked worktree. При закрытии задачи `agent-git close` гарантированно очищает `WorktreeLease` (`0` зомби-аренд).
    - При `START_WORK_STATUS=blocked` редактирование запрещено. Запрещено автоматически выполнять `git stash`, `git reset`, `git checkout -- .` или удалять чужие незакоммиченные файлы ради прохождения входа.
    - **Делегирование суб-агентам и рою (`Workspace: inherit | share | branch`):** читающие и проверяющие суб-агенты используют `inherit`; пишущие параллельные воркеры работают в изолированных `share`/`branch`. Перед `kill` дочернего воркера координатор обязан интегрировать его коммиты, так как `kill` безвозвратно удаляет изолированное рабочее пространство.
 2. **Никаких скрытых «лесенок» веток.**

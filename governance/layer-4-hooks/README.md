@@ -1,12 +1,13 @@
 # Layer 4 — Portable Deterministic Git Hooks
 
-This directory provides the public, zero-dependency (Python 3.9+ standard library) reference implementation of **Layer 4** from the [Four-Layer Agent Governance Information Architecture](../../docs/agent-governance-information-architecture.md) and [Git Branch and Worktree Policy v2.1](../../docs/policies/git-branch-and-worktree-policy.md).
+This directory provides the public, zero-dependency (Python 3.9+ standard library) reference implementation of deterministic hooks (**`Y2–Y5`**) from the [Three-Axis Agent Governance Information Architecture v2.0 (`X × Y × Z`)](../../docs/agent-governance-information-architecture.md) and [Git Branch and Worktree Policy v2.3](../../docs/policies/git-branch-and-worktree-policy.md).
 
 ## What Is Included
 
 | File | Purpose |
 | --- | --- |
-| [`git_worktree_guard.py`](git_worktree_guard.py) | Standalone `PreToolUse` / `PostToolUse` / `UserPromptSubmit` / `Stop` hook supporting **both Antigravity and Codex** JSON payloads. |
+| [`portable_guard_common.py`](portable_guard_common.py) | Portable pure-Python base parser kernel (shell segments, FPF waivers, Git/`agent-git` read-only checks, task-branch deletion, `Co-Authored-By` trailers). |
+| [`git_worktree_guard.py`](git_worktree_guard.py) | Standalone `PreToolUse` / `PostToolUse` / `UserPromptSubmit` / `Stop` hook supporting **both Antigravity and Codex** JSON payloads on top of `portable_guard_common.py`. |
 | [`test_git_worktree_guard.py`](test_git_worktree_guard.py) | Unit test suite covering Antigravity & Codex modes, overrides, SQLite privacy, and fail-closed error handling. |
 | [`hooks.antigravity.example.json`](hooks.antigravity.example.json) | Example Antigravity `hooks.json` entry (including optional `manage_subagents|swarm` matcher). |
 | [`hooks.codex.example.json`](hooks.codex.example.json) | Example Codex `hooks.json` entries (`UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `Stop`). |

@@ -32,12 +32,12 @@ English version: [`README.md`](README.md)
 
 ## Политики и архитектура управления агентами
 
-Сквозные нормы и полный **публичный пакет всех 4 слоёв управления** ([`governance/`](governance/README.md)) для работы нескольких агентских сред (Codex, Antigravity, Claude Code):
+Сквозные нормы и **публичный пакет трёхосевой архитектуры управления (`X × Y × Z`)** ([`governance/`](governance/README.md)) для работы нескольких агентских сред (Codex, Antigravity, Claude Code):
 
-- **Слой 1 (Канонические политики):** [Политика управления Git-ветками и worktree (v2.1)](docs/policies/git-branch-and-worktree-policy.md) и [Четырёхслойная информационная архитектура управления агентами (v1.1)](docs/agent-governance-information-architecture.md).
-- **Слой 2 (Всегда включённые правила):** переносимые шаблоны в [`governance/layer-2-rules/`](governance/layer-2-rules/) (`AGENTS.git.md` для Codex, `antigravity-rules-git.md` для Antigravity).
-- **Слой 3 (Исполняемые навыки):** [`skills/clean-worktree-guard/`](skills/clean-worktree-guard/) и [`plugins/clean-worktree-guard/`](plugins/clean-worktree-guard/).
-- **Слой 4 (Детерминированные хуки):** переносимый `PreToolUse`-хук и fail-closed шаблоны Git-хуков в [`governance/layer-4-hooks/`](governance/layer-4-hooks/) (`git_worktree_guard.py`, `test_git_worktree_guard.py`, `pre-commit.sample`, `pre-push.sample`).
+- **`X1` (Канонические политики):** [Политика управления Git-ветками и worktree (v2.3)](docs/policies/git-branch-and-worktree-policy.md) и [Трёхосевая информационная архитектура управления агентами v2.0 (`X × Y × Z`)](docs/agent-governance-information-architecture.md).
+- **`X2` (Шаблоны всегда включённых правил):** переносимые шаблоны в [`governance/layer-2-rules/`](governance/layer-2-rules/) (`AGENTS.git.md` для Codex, `antigravity-rules-git.md` для Antigravity).
+- **`X4` / `Y4` (Исполняемые навыки и CLI):** [`skills/clean-worktree-guard/`](skills/clean-worktree-guard/) и [`plugins/clean-worktree-guard/`](plugins/clean-worktree-guard/) (включая `agent-git`).
+- **`Y2–Y3` / `Y5` (Детерминированные хуки):** переносимое ядро парсеров, `PreToolUse`-хук и fail-closed шаблоны Git-хуков в [`governance/layer-4-hooks/`](governance/layer-4-hooks/) (`portable_guard_common.py`, `git_worktree_guard.py`, `test_git_worktree_guard.py`, `pre-commit.sample`, `pre-push.sample`).
 - [FPF-протоколы ответа](protocols/README.md) — определения, классификация, маршрутизация, чек-листы и SOP.
 - [Модель слоёв артефактов навыков](docs/skill-artifact-model.md) — разделение исходников, плагинов, рантаймов, кешей и приватных настроек.
 
@@ -179,7 +179,7 @@ scripts/validate-plugins.sh
 | [`.agents/`](.agents/) | Repo-local metadata для Codex plugin marketplace. |
 | [`claude-code/`](claude-code/) | Source-only install profiles для Claude Code. |
 | [`docs/`](docs/README.md) | Индекс документации: установка, политики, валидация, artifact model, ADR, process models и workflows. |
-| [`governance/`](governance/README.md) | Публичный пакет 4 слоёв управления: шаблоны правил Слоя 2 и переносимые детерминированные Git-хуки Слоя 4 с тестами. |
+| [`governance/`](governance/README.md) | Публичный пакет трёхосевой архитектуры (`X × Y × Z`): шаблоны правил `X2` и переносимые детерминированные Git-хуки `Y2–Y5` с тестами. |
 | [`plugins/`](plugins/) | Codex plugin packages, которые включают public skill source. |
 | [`protocols/`](protocols/README.md) | FPF-backed protocol definitions, routing rules, checklists, SOPs и templates. |
 | [`scripts/`](scripts/) | Validation, promotion, drift-check и release-gate scripts. |

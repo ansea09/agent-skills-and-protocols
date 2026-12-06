@@ -406,7 +406,8 @@ class PreCommitSampleTests(unittest.TestCase):
         fake_checker.write_text("#!/usr/bin/env sh\nexit 99\n", encoding="utf-8")
         fake_checker.chmod(0o755)
 
-        # 1. Public default blocks staged host path via built-in fallback when external checker is absent
+        # 1. Public default (repo with remote) blocks staged host path via built-in fallback when external checker is absent
+        subprocess.run(["git", "remote", "add", "origin", "https://example.com/hook-demo.git"], cwd=repo, check=True)
         (repo / "docs").mkdir()
         synthetic_host_path = "/" + "Users/" + "alice/local.md"
         (repo / "docs" / "note.md").write_text(f"path: {synthetic_host_path}\n", encoding="utf-8")

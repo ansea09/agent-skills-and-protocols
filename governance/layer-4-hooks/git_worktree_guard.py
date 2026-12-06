@@ -37,6 +37,27 @@ import sys
 import time
 from typing import Any
 
+_HOOK_DIR = Path(__file__).resolve().parent
+if str(_HOOK_DIR) not in sys.path:
+    sys.path.insert(0, str(_HOOK_DIR))
+
+import portable_guard_common as _gc
+from portable_guard_common import (  # noqa: E402
+    MANAGED_TASK_BRANCH_RE as MANAGED_BRANCH_RE,
+    READONLY_AGENT_GIT_SUBCOMMANDS,
+    _AGENT_GIT_SUBCOMMAND_BOOL_FLAGS,
+    _AGENT_GIT_SUBCOMMAND_VALUE_FLAGS,
+    _AGENT_GIT_VALUE_FLAGS,
+    _BRANCH_DELETE_VALUE_FLAGS,
+    _is_branch_delete_flag,
+    extract_direct_task_branch_deletes,
+    extract_git_c_dirs,
+    extract_git_subcommand as _extract_git_subcommand_pair,
+    is_readonly_agent_git_tokens,
+    lift_above_dot_git,
+    split_shell_segments as _split_shell_segments,
+)
+
 DEFAULT_ANTIGRAVITY_TRAILER = "Co-Authored-By: Antigravity <noreply@google.com>"
 DEFAULT_CODEX_TRAILER = "Co-Authored-By: Codex <noreply@openai.com>"
 DEFAULT_CLAUDE_TRAILER = "Co-Authored-By: Claude <noreply@anthropic.com>"
@@ -45,7 +66,6 @@ DEFAULT_ALLOWED_TRAILERS: tuple[str, ...] = (
     DEFAULT_CODEX_TRAILER,
     DEFAULT_CLAUDE_TRAILER,
 )
-MANAGED_BRANCH_RE = re.compile(r"^(?:agent/[a-z0-9][a-z0-9._-]*/.+|codex/.+)$")
 
 PROTECTED_BRANCHES = frozenset({"main", "master", "trunk", "release", "production"})
 ANTIGRAVITY_MUTATING_TOOLS = frozenset({
@@ -55,7 +75,7 @@ ANTIGRAVITY_MUTATING_TOOLS = frozenset({
     "replace_file_content",
     "multi_replace_file_content",
 })
-GIT_GLOBAL_VALUE_FLAGS = frozenset({
+GIT_GLOBAL_VALUE_FLAGS = _gc.GIT_FLAGS_WITH_VALUE if hasattr(_gc, "GIT_FLAGS_WITH_VALUE") else frozenset({
     "-C", "-c", "--git-dir", "--work-tree", "--namespace",
     "--super-prefix", "--config-env", "--exec-path",
 })
@@ -77,23 +97,6 @@ SKIP_UNCOMMITTED_REMINDER_RE = re.compile(
     r"(?i)(?:\[(?:keep[-_\s]?dirty|no[-_\s]?commit[-_\s]?reminder)\]|"
     r"\b(?:черновик|не\s+коммить|без\s+коммита|оставь\s+(?:незакоммиченн\w*|как\s+черновик))\b)"
 )
-
-READONLY_AGENT_GIT_SUBCOMMANDS = frozenset({"status", "summary", "doctor", "-h", "--help"})
-_AGENT_GIT_VALUE_FLAGS = frozenset({"--repo", "--base", "--cleanup-base", "--prefix", "--runtime", "--format"})
-_AGENT_GIT_SUBCOMMAND_BOOL_FLAGS: dict[str, frozenset[str]] = {
-    "status": frozenset({"--no-conflicts", "--json", "-h", "--help"}),
-    "summary": frozenset({"--check-remote", "--check-prs", "--json", "-h", "--help"}),
-    "doctor": frozenset({"--json", "-h", "--help"}),
-}
-_AGENT_GIT_SUBCOMMAND_VALUE_FLAGS: dict[str, frozenset[str]] = {
-    "status": frozenset({"--repo", "--base"}),
-    "summary": frozenset({"--repo"}),
-    "doctor": frozenset({"--repo"}),
-}
-_BRANCH_DELETE_VALUE_FLAGS = frozenset({
-    "--format", "--sort", "--color", "--abbrev",
-    "--contains", "--no-contains", "--merged", "--no-merged", "--points-at",
-})
 
 ISOLATED_WORKSPACES = frozenset({"branch", "share"})
 SUBAGENT_CONVERSATION_ID_RE = re.compile(
@@ -161,15 +164,6 @@ def _nearest_existing_dir(path_str: str) -> Path | None:
         return None
 
 
-def lift_above_dot_git(path: Path) -> Path:
-    """If path is or lies inside a `.git` segment, return its parent above `.git`."""
-    parts = path.parts
-    for idx, part in enumerate(parts):
-        if part == ".git":
-            return Path("/") if idx == 0 else Path(*parts[:idx])
-    return path
-
-
 def _git_probe_dir(path_str: str) -> Path | None:
     cur = _nearest_existing_dir(path_str)
     if cur is None:
@@ -178,117 +172,6 @@ def _git_probe_dir(path_str: str) -> Path | None:
     while not cur.exists() and cur != cur.parent:
         cur = cur.parent
     return cur if cur.is_dir() else None
-
-
-def is_readonly_agent_git_tokens(tokens: list[str]) -> bool:
-    """Return True only for strictly read-only `agent-git` calls or `inspect-branches.py`."""
-    if not tokens:
-        return False
-    idx = 0
-    while idx < len(tokens) and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", tokens[idx]):
-        idx += 1
-    if idx >= len(tokens):
-        return False
-
-    head = Path(tokens[idx]).name
-    rest = tokens[idx + 1 :]
-    if head in ("python", "python3"):
-        pos = 0
-        while pos < len(rest) and rest[pos].startswith("-"):
-            if rest[pos] in ("-c", "-m"):
-                return False
-            pos += 1
-        if pos >= len(rest):
-            return False
-        head = Path(rest[pos]).name
-        rest = rest[pos + 1 :]
-
-    if head == "inspect-branches.py":
-        return True
-    if head != "agent-git":
-        return False
-
-    pos = 0
-    while pos < len(rest):
-        tok = rest[pos]
-        if tok in ("-h", "--help"):
-            return True
-        if tok in ("status", "summary", "doctor"):
-            sub = tok
-            tail = rest[pos + 1 :]
-            bool_flags = _AGENT_GIT_SUBCOMMAND_BOOL_FLAGS[sub]
-            val_flags = _AGENT_GIT_SUBCOMMAND_VALUE_FLAGS[sub]
-            t_idx = 0
-            while t_idx < len(tail):
-                arg = tail[t_idx]
-                if arg in bool_flags:
-                    t_idx += 1
-                    continue
-                if arg in val_flags:
-                    if t_idx + 1 >= len(tail):
-                        return False
-                    t_idx += 2
-                    continue
-                if any(arg.startswith(f + "=") for f in val_flags):
-                    t_idx += 1
-                    continue
-                return False
-            return True
-        if tok in _AGENT_GIT_VALUE_FLAGS:
-            if pos + 1 >= len(rest):
-                return False
-            pos += 2
-            continue
-        if any(tok.startswith(flag + "=") for flag in _AGENT_GIT_VALUE_FLAGS):
-            pos += 1
-            continue
-        return False
-    return False
-
-
-def _is_branch_delete_flag(arg: str) -> bool:
-    if arg in ("-d", "-D", "--delete"):
-        return True
-    if arg.startswith("-") and not arg.startswith("--") and len(arg) > 2:
-        chars = set(arg[1:])
-        return bool(chars & {"d", "D"}) and chars <= {"d", "D", "f", "r", "q", "v"}
-    return False
-
-
-def extract_direct_task_branch_deletes(tokens: list[str]) -> list[str]:
-    """Return managed task branch names (`agent/*`, `codex/*`) targeted by `git branch -d/-D/--delete`."""
-    sub, sub_args, _ = _extract_git_subcommand(tokens)
-    if sub != "branch":
-        return []
-    has_delete = False
-    positionals: list[str] = []
-    i = 0
-    after_dd = False
-    while i < len(sub_args):
-        arg = sub_args[i]
-        if after_dd:
-            positionals.append(arg)
-            i += 1
-            continue
-        if arg == "--":
-            after_dd = True
-            i += 1
-            continue
-        if _is_branch_delete_flag(arg):
-            has_delete = True
-            i += 1
-            continue
-        if arg in _BRANCH_DELETE_VALUE_FLAGS:
-            i += 2
-            continue
-        if arg.startswith("-"):
-            i += 1
-            continue
-        positionals.append(arg)
-        i += 1
-    if not has_delete:
-        return []
-    return [b for b in positionals if MANAGED_BRANCH_RE.match(b)]
 
 
 def check_git_branch_delete(cmd: str, *, allow_branch_delete: bool) -> str:
@@ -362,57 +245,13 @@ def _run_git_check(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
     )
 
 
-def _split_shell_segments(command: str) -> list[list[str]]:
-    lexer = shlex.shlex(command, posix=True, punctuation_chars=";&|")
-    lexer.whitespace_split = True
-    lexer.commenters = "#"
-    lexer.whitespace = " \t\r"
-    segments: list[list[str]] = []
-    current: list[str] = []
-    for token in lexer:
-        if token in SHELL_SEGMENT_OPS or token.startswith(("\n", ";", "&", "|")):
-            if current:
-                segments.append(current)
-                current = []
-        else:
-            current.append(token)
-    if current:
-        segments.append(current)
-    return segments
-
-
 def _extract_git_subcommand(tokens: list[str]) -> tuple[str | None, list[str], str | None]:
-    idx = 0
-    while idx < len(tokens) and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", tokens[idx]):
-        idx += 1
-    if idx >= len(tokens):
-        return None, [], None
-    if os.path.basename(tokens[idx]) != "git":
-        return None, [], None
-    idx += 1
-    git_dir_arg: str | None = None
-    while idx < len(tokens):
-        tok = tokens[idx]
-        if tok == "--":
-            idx += 1
-            break
-        if tok in GIT_GLOBAL_VALUE_FLAGS:
-            if tok == "-C" and idx + 1 < len(tokens):
-                git_dir_arg = tokens[idx + 1]
-            idx += 2
-            continue
-        if tok.startswith("-C") and len(tok) > 2:
-            git_dir_arg = tok[2:]
-            idx += 1
-            continue
-        if any(tok.startswith(flag + "=") for flag in GIT_GLOBAL_VALUE_FLAGS):
-            idx += 1
-            continue
-        if tok.startswith("-"):
-            idx += 1
-            continue
-        return tok, tokens[idx + 1:], git_dir_arg
-    return None, [], git_dir_arg
+    extracted = _extract_git_subcommand_pair(tokens)
+    cdirs = extract_git_c_dirs(tokens)
+    git_dir_arg = cdirs[-1] if cdirs else None
+    if extracted is None:
+        return None, [], git_dir_arg
+    return extracted[0], extracted[1], git_dir_arg
 
 
 def _allowed_trailers(required_trailer: str) -> tuple[str, ...]:
