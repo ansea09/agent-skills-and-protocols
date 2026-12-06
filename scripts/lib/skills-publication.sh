@@ -38,6 +38,10 @@ manifest_auto_skills() {
   manifest_entries "$1" | awk '$2 == "auto" { print $1 }'
 }
 
+manifest_curated_skills() {
+  manifest_entries "$1" | awk '$2 == "curated" { print $1 }'
+}
+
 manifest_skill_mode() {
   manifest_entries "$1" | awk -v wanted="$2" '$1 == wanted { print $2; found = 1 } END { exit found ? 0 : 1 }'
 }
