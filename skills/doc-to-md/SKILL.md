@@ -72,6 +72,7 @@ Choose the route before running commands. If the case is ambiguous, read
 
 | Situation | Default action | Canonical detail |
 | --- | --- | --- |
+| Several files of the same work, one transcript requested | Compare actual chapter coverage, ending and figures before selecting the base and filling gaps | [Multiple copies of one work](references/workflow-profiles.md#multiple-copies-of-one-work) |
 | Illustrated PDF requested as a reusable library transcript; captions, paired examples or screenshots carry meaning | Start with the audit bundle, reconstruct the reading order, then verify the rendered bundle against the source | [Illustrated library PDF](references/illustrated-library-pdf.md) |
 | Trusted local DOCX, PPTX, XLS/XLSX, simple EPUB, HTML, CSV, JSON, XML, text-like file, ZIP, or born-digital PDF | `mdown input-file -o output-file.md` | `references/workflow-profiles.md` |
 | Trusted local EPUB textbook where LLM analysis needs chapters, assets, links, footnotes, and audit evidence | `mdown-epub source.epub -o source-epub-bundle` | `references/epub-bundle.md` |

@@ -40,6 +40,16 @@ sed -n '1,80p' output-file.md
 
 Run `mdown-doctor --output output-file.md` when the output is empty, tiny, malformed, or otherwise questionable.
 
+## Multiple Copies of One Work
+
+Use this profile when the user wants one transcript from two or more files of the same work. Keep separate extractions while comparing the copies. If the user requests separate transcripts, preserve that choice.
+
+1. Match the title, edition or revision where available, then compare a passage shared by the copies. If the wording or chapter numbering points to different editions, preserve the distinction and identify which edition the transcript follows.
+2. For each copy, check which chapters have body text. Compare the contents list with actual chapter openings, the last substantive passage and any requested back matter. Record the last printed page when visible, with its PDF page index or other locator if they differ. If an extraction ends early, inspect the source at that point to distinguish a truncated extraction from a truncated copy.
+3. Compare the figures alongside the text. Check that numbered captions have their corresponding images, diagrams or tables and verify what is legible in them. One copy can supply cleaner prose while another supplies illustrations or reliable page boundaries.
+4. Choose the base by verified coverage and reading quality. Align passages by headings and overlapping text, then fill specific gaps from a matching copy. Check both sides of each join for omissions or repetition. When a passage is present only as an image, first check the other copy for readable text. Use the [OCR profile](#textbook-audit--ocr-profile) for material that still needs recognition and check the result against the image. A passage absent from every copy remains a documented gap.
+5. In the transcript, include a short source note identifying the base file, the chapters, page ranges or figures supplied by another copy, the source of the printed page numbers, and any OCR or unresolved gaps. Before delivery, reconcile the assembled chapters, ending and figures with the coverage found in the sources.
+
 ## EPUB LLM Textbook Bundle Profile
 
 Use this profile when the input is a trusted local EPUB textbook and the output
