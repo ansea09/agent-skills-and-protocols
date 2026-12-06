@@ -10,6 +10,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import unicodedata
 import unittest
 from unittest.mock import patch
 
@@ -321,6 +322,130 @@ class AgentGitTests(unittest.TestCase):
         data2 = json.loads(r2.stdout)
         by_name2 = {c["check"]: c for c in data2["checks"]}
         self.assertEqual(by_name2["layer2_frontmatter:git.md"]["status"], "pass")
+
+    def test_nc6_filename_hygiene_blocks_bad_names_and_warns_on_dates(self) -> None:
+        # 1. Direct unit coverage for NFC/NFD, forbidden chars, invisible spaces, double/ext spaces, soft warnings
+        for valid_rel in (
+            "docs/2026-12-06 — Предложения по CJM и веб-архитектуре MCP.md",
+            "docs/Концепция MCP-сервера AI Operations Manager.md",
+            "docs/2026-12-06 — Настройка .rgignore.md",
+            "skills/clean-worktree-guard/scripts/agent_git_lib.py",
+        ):
+            errs, warns = lib.check_filename_hygiene(valid_rel)
+            self.assertEqual(errs, [], msg=valid_rel)
+            self.assertEqual(warns, [], msg=valid_rel)
+
+        nfd_rel = unicodedata.normalize("NFD", "docs/2026-12-06 — Сценарий и ёжик.md")
+        errs_nfd, _ = lib.check_filename_hygiene(nfd_rel)
+        self.assertEqual(len(errs_nfd), 1)
+        self.assertIn("Non-NFC filename staged", errs_nfd[0])
+        self.assertIn("unicodedata.normalize('NFC', path)", errs_nfd[0])
+
+        for bad_rel, expected_substr in (
+            ("docs/4: Структура команды.md", "':'"),
+            ("docs/Яндекс\u00a0Браузер.md", "U+00A0"),
+            ("docs/Скрытый\u200bпробел.md", "U+200B"),
+            ('docs/"Кавычки".md', "'\"'"),
+            ("docs/Anna's note.md", '"\'"'),
+            ("docs/«Кавычки».md", "'«'"),
+            ("docs/Вопрос?.md", "'?'"),
+            ("docs/Звёздочка*.md", "'*'"),
+            ("docs/Пайп|файл.md", "'|'"),
+            ("docs/Углы<тег>.md", "'<'"),
+            ("docs/Решётка#1.md", "'#'"),
+            ("docs/Доля 100%.md", "'%'"),
+            ("docs/Обратный\\слэш.md", "'\\\\'"),
+            ("docs/Двойной  пробел.md", "Double space"),
+            ("docs/Пробел перед точкой .md", "Space before file extension"),
+        ):
+            errs, _ = lib.check_filename_hygiene(bad_rel)
+            self.assertTrue(errs, msg=f"expected block for {bad_rel!r}")
+            self.assertTrue(
+                any(expected_substr in e for e in errs),
+                msg=f"expected {expected_substr!r} in {errs} for {bad_rel!r}",
+            )
+
+        for warn_rel in (
+            "docs/reviews/cjm-proposals-2026-12-06.md",
+            "50-publication-output/21.08.26 Сценарий.md",
+            "20-client-work/antria/Описание от 02.09.2026.md",
+        ):
+            errs, warns = lib.check_filename_hygiene(warn_rel)
+            self.assertEqual(errs, [], msg=warn_rel)
+            self.assertEqual(len(warns), 1, msg=warn_rel)
+            self.assertIn("NC-6 date placement warning", warns[0])
+
+        # Outside soft-gate zones, trailing date in .md produces neither error nor warning
+        errs_other, warns_other = lib.check_filename_hygiene("tests/fixture-2026-12-06.md")
+        self.assertEqual(errs_other, [])
+        self.assertEqual(warns_other, [])
+
+        # 2. End-to-end Git index integration (A, R, M statuses, NFD index entry, soft warning exit 0)
+        repo = _init_repo(self.root, "nc6-repo")
+        subprocess.run(["git", "config", "core.precomposeunicode", "false"], cwd=repo, check=True)
+        subprocess.run(["git", "config", "core.quotepath", "false"], cwd=repo, check=True)
+        self.assertEqual(self._ag(repo, "start", "--slug", "nc6-test", "--agent", "antigravity").returncode, 0)
+
+        (repo / "docs").mkdir()
+        good_doc = repo / "docs" / "2026-12-06 — Архитектура хранения и именования.md"
+        good_doc.write_text("# Архитектура\n", encoding="utf-8")
+        subprocess.run(["git", "add", "--", str(good_doc.relative_to(repo))], cwd=repo, check=True)
+        chk_good = self._ag(repo, "check-staged", "--json")
+        self.assertEqual(chk_good.returncode, 0, chk_good.stderr)
+        good_payload = json.loads(chk_good.stdout)
+        self.assertTrue(good_payload["ok"])
+        self.assertEqual(good_payload["warnings"], [])
+        self.assertEqual(
+            self._ag(repo, "commit", "-m", "docs: add canonical nc6 doc", "--agent", "antigravity").returncode,
+            0,
+        )
+
+        # Staged NFD blob inserted directly into Git index (`git update-index --cacheinfo`) must block
+        blob_oid = _run(["git", "hash-object", "-w", str(good_doc)], cwd=repo).stdout.strip()
+        nfd_index_path = unicodedata.normalize("NFD", "docs/2026-12-06 — Сценарий.md")
+        subprocess.run(
+            ["git", "update-index", "--add", "--cacheinfo", f"100644,{blob_oid},{nfd_index_path}"],
+            cwd=repo,
+            check=True,
+        )
+        chk_nfd = self._ag(repo, "check-staged")
+        self.assertEqual(chk_nfd.returncode, 1)
+        self.assertIn("Non-NFC filename staged", chk_nfd.stderr)
+        subprocess.run(["git", "reset", "-q", "HEAD"], cwd=repo, check=True)
+
+        # Rename (`R`) into a filename with `U+00A0` must block
+        bad_nbsp = repo / "docs" / "2026-12-06 — Яндекс\u00a0Браузер.md"
+        subprocess.run(
+            ["git", "mv", str(good_doc.relative_to(repo)), str(bad_nbsp.relative_to(repo))],
+            cwd=repo,
+            check=True,
+        )
+        chk_rename = self._ag(repo, "check-staged")
+        self.assertEqual(chk_rename.returncode, 1)
+        self.assertIn("U+00A0", chk_rename.stderr)
+        subprocess.run(
+            ["git", "mv", str(bad_nbsp.relative_to(repo)), str(good_doc.relative_to(repo))],
+            cwd=repo,
+            check=True,
+        )
+
+        # Tail date in `docs/` emits soft WARNING on stderr and in JSON, but exits 0 (non-blocking!)
+        tail_doc = repo / "docs" / "legacy-slug-2026-12-06.md"
+        tail_doc.write_text("# Legacy\n", encoding="utf-8")
+        subprocess.run(["git", "add", "--", "docs/legacy-slug-2026-12-06.md"], cwd=repo, check=True)
+        chk_warn = self._ag(repo, "check-staged")
+        self.assertEqual(chk_warn.returncode, 0, chk_warn.stderr)
+        self.assertIn("WARNING: NC-6 date placement warning", chk_warn.stderr)
+        c_warn = self._ag(repo, "commit", "-m", "docs: add legacy slug", "--agent", "antigravity")
+        self.assertEqual(c_warn.returncode, 0, c_warn.stderr)
+        self.assertIn("WARNING: NC-6 date placement warning", c_warn.stderr)
+
+        # Modifying (`M`) an already-tracked file does not re-trigger `A`/`R` warning/block
+        tail_doc.write_text("# Legacy updated\n", encoding="utf-8")
+        subprocess.run(["git", "add", "--", "docs/legacy-slug-2026-12-06.md"], cwd=repo, check=True)
+        chk_mod = self._ag(repo, "check-staged", "--json")
+        self.assertEqual(chk_mod.returncode, 0)
+        self.assertEqual(json.loads(chk_mod.stdout)["warnings"], [])
 
 
 if __name__ == "__main__":

@@ -230,11 +230,14 @@ def _cmd_check_staged(args: argparse.Namespace) -> int:
     )
     if args.json:
         print(json.dumps(res, ensure_ascii=False, indent=2))
-    elif not res["ok"]:
-        for err in res["errors"]:
-            sys.stderr.write(f"ERROR: {err}\n")
     else:
-        print(f"OK: staged hygiene passed ({res['checked_files']} files)")
+        for warn in res.get("warnings", []):
+            sys.stderr.write(f"WARNING: {warn}\n")
+        if not res["ok"]:
+            for err in res["errors"]:
+                sys.stderr.write(f"ERROR: {err}\n")
+        else:
+            print(f"OK: staged hygiene passed ({res['checked_files']} files)")
     return 0 if res["ok"] else 1
 
 
@@ -257,6 +260,8 @@ def _cmd_commit(args: argparse.Namespace) -> int:
 
     if not args.skip_check:
         hyg = lib.check_staged_hygiene(root, scope=args.scope)
+        for warn in hyg.get("warnings", []):
+            sys.stderr.write(f"WARNING: {warn}\n")
         if not hyg["ok"]:
             for err in hyg["errors"]:
                 sys.stderr.write(f"ERROR: {err}\n")

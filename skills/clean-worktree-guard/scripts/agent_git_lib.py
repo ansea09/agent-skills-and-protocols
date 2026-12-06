@@ -19,6 +19,7 @@ import subprocess
 import sys
 import tempfile
 from typing import Any
+import unicodedata
 from uuid import uuid4
 
 PROTECTED_BRANCHES = frozenset({
@@ -45,6 +46,38 @@ FACETED_BRANCH_RE = re.compile(r"^agent/([a-z0-9][a-z0-9._-]*)/(.+)$")
 LEGACY_BRANCH_RE = re.compile(r"^codex/(.+)$")
 OID_RE = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
 HOST_ABS_PATH_RE = re.compile(r"(?:file://)?/(?:Users|home)/[A-Za-z0-9._-]+/")
+FORBIDDEN_FILENAME_PUNCT = frozenset({
+    ":", '"', "'", "«", "»", "?", "*", "|", "<", ">", "#", "%", "\\",
+})
+INVISIBLE_UNICODE_SPACES = frozenset({
+    "\t", "\n", "\r", "\v", "\f",
+    "\u00a0",  # NO-BREAK SPACE
+    "\u00ad",  # SOFT HYPHEN
+    "\u1680",  # OGHAM SPACE MARK
+    "\u180e",  # MONGOLIAN VOWEL SEPARATOR
+    "\u2000", "\u2001", "\u2002", "\u2003", "\u2004",
+    "\u2005", "\u2006", "\u2007", "\u2008", "\u2009", "\u200a",
+    "\u200b",  # ZERO WIDTH SPACE
+    "\u200c",  # ZERO WIDTH NON-JOINER
+    "\u200d",  # ZERO WIDTH JOINER
+    "\u2028",  # LINE SEPARATOR
+    "\u2029",  # PARAGRAPH SEPARATOR
+    "\u202f",  # NARROW NO-BREAK SPACE
+    "\u205f",  # MEDIUM MATHEMATICAL SPACE
+    "\u2060",  # WORD JOINER
+    "\u3000",  # IDEOGRAPHIC SPACE
+    "\ufeff",  # ZERO WIDTH NO-BREAK SPACE (BOM)
+})
+SPACE_BEFORE_EXT_RE = re.compile(r" \.[^./\s]+$")
+NC6_SOFT_GATE_DIRS = frozenset({"docs", "50-publication-output", "20-client-work"})
+NC6_REPO_SOFT_GATE_DIRS = frozenset({"50-publication-output", "20-client-work"})
+DMY_DATE_IN_NAME_RE = re.compile(
+    r"(?<!\d)(?:0[1-9]|[12]\d|3[01])\.(?:0[1-9]|1[0-2])\.(?:\d{2}|\d{4})(?!\d)"
+)
+TAIL_ISO_DATE_MD_RE = re.compile(
+    r".+[-_\s]\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])\.md$",
+    re.IGNORECASE,
+)
 
 ACTIVE_OP_MARKERS = (
     "MERGE_HEAD",
@@ -737,6 +770,71 @@ def install_repo_hooks(repo: str | Path, templates_dir: str | Path) -> dict[str,
     return {"repo": str(root), "hooks_dir": str(hooks_dir), "installed": installed}
 
 
+def _is_invisible_unicode_space(ch: str) -> bool:
+    if ch == " ":
+        return False
+    return ch in INVISIBLE_UNICODE_SPACES or unicodedata.category(ch) in ("Zs", "Zl", "Zp", "Cc")
+
+
+def check_filename_hygiene(
+    rel_path: str,
+    *,
+    repo_root: Path | None = None,
+) -> tuple[list[str], list[str]]:
+    """Validate added/renamed staged path against NC-6 / Y5 filename hygiene rules.
+
+    Returns `(errors, warnings)` where `errors` block the commit and `warnings` are advisory.
+    """
+    errors: list[str] = []
+    warnings: list[str] = []
+    p = Path(rel_path)
+
+    if any(0xD800 <= ord(ch) <= 0xDFFF for ch in rel_path):
+        errors.append(
+            f"Non-UTF-8 filename staged (normalize filename to valid UTF-8 NFC): {rel_path!r}"
+        )
+        return errors, warnings
+
+    if not unicodedata.is_normalized("NFC", rel_path):
+        nfc_fixed = unicodedata.normalize("NFC", rel_path)
+        errors.append(
+            f"Non-NFC filename staged: `{rel_path}` "
+            f"(normalize path to Unicode NFC via `unicodedata.normalize('NFC', path)` -> `{nfc_fixed}`)"
+        )
+
+    bad_punct = list(dict.fromkeys(ch for ch in rel_path if ch in FORBIDDEN_FILENAME_PUNCT))
+    if bad_punct:
+        rendered = ", ".join(repr(ch) for ch in bad_punct)
+        errors.append(f"Forbidden character(s) {rendered} in staged filename: `{rel_path}`")
+
+    bad_spaces = list(dict.fromkeys(ch for ch in rel_path if _is_invisible_unicode_space(ch)))
+    if bad_spaces:
+        codes = ", ".join(f"U+{ord(ch):04X}" for ch in bad_spaces)
+        errors.append(
+            f"Invisible or non-breaking Unicode whitespace ({codes}) in staged filename: `{rel_path}`"
+        )
+
+    if "  " in rel_path:
+        errors.append(f"Double space (`  `) in staged filename: `{rel_path}`")
+
+    if SPACE_BEFORE_EXT_RE.search(p.name):
+        errors.append(f"Space before file extension in staged filename: `{rel_path}`")
+
+    if p.suffix.lower() == ".md":
+        in_doc_zone = bool(NC6_SOFT_GATE_DIRS.intersection(p.parts[:-1])) or (
+            repo_root is not None and bool(NC6_REPO_SOFT_GATE_DIRS.intersection(repo_root.parts))
+        )
+        if in_doc_zone and (
+            DMY_DATE_IN_NAME_RE.search(p.stem) or TAIL_ISO_DATE_MD_RE.match(p.name)
+        ):
+            warnings.append(
+                f"NC-6 date placement warning for `{rel_path}`: "
+                "prefer `YYYY-MM-DD — Название.md` over `DD.MM.YY` or trailing `-YYYY-MM-DD.md`"
+            )
+
+    return errors, warnings
+
+
 def check_staged_hygiene(
     repo: str | Path,
     *,
@@ -748,7 +846,12 @@ def check_staged_hygiene(
     effective_public_check = check_public_paths and not repo_allows_host_paths(root)
     res = run_git(root, "diff", "--cached", "--name-status", "-z")
     if res.returncode != 0:
-        return {"ok": False, "errors": [f"git diff --cached failed: {res.stderr.strip()}"], "checked_files": 0}
+        return {
+            "ok": False,
+            "errors": [f"git diff --cached failed: {res.stderr.strip()}"],
+            "warnings": [],
+            "checked_files": 0,
+        }
 
     tokens = [t for t in res.stdout.split("\0") if t]
     staged_files: list[tuple[str, str]] = []
@@ -765,6 +868,7 @@ def check_staged_hygiene(
             break
 
     errors: list[str] = []
+    warnings: list[str] = []
     public_prefixes = ("docs/", "skills/", "plugins/", "governance/", "claude-code/", "README")
 
     for status, rel_path in staged_files:
@@ -774,6 +878,10 @@ def check_staged_hygiene(
         if p.name == ".DS_Store" or p.suffix == ".pyc" or "__pycache__" in p.parts:
             errors.append(f"Forbidden generated artifact staged: {rel_path}")
             continue
+        if status.startswith(("A", "R")):
+            fn_errors, fn_warnings = check_filename_hygiene(rel_path, repo_root=root)
+            errors.extend(fn_errors)
+            warnings.extend(fn_warnings)
         if scope.startswith("skill:"):
             skill_name = scope.split(":", 1)[1].strip()
             allowed_roots = (f"skills/{skill_name}/", f"plugins/{skill_name}/")
@@ -787,7 +895,12 @@ def check_staged_hygiene(
             if blob.returncode == 0 and HOST_ABS_PATH_RE.search(blob.stdout):
                 errors.append(f"Local absolute host path detected in public file: {rel_path}")
 
-    return {"ok": not errors, "errors": errors, "checked_files": len(staged_files)}
+    return {
+        "ok": not errors,
+        "errors": errors,
+        "warnings": warnings,
+        "checked_files": len(staged_files),
+    }
 
 
 def format_git_summary(
