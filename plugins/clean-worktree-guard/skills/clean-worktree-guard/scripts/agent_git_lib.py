@@ -17,6 +17,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 from typing import Any
 from uuid import uuid4
 
@@ -31,10 +32,13 @@ PROTECTED_BRANCHES = frozenset({
     "staging",
 })
 
+ACTIVE_LOCAL_RUNTIMES = frozenset({"antigravity", "codex"})
+LEGACY_COMPAT_RUNTIMES = frozenset({"claude"})  # legacy_compat: historical trailer/branch support only
+
 RUNTIME_TRAILERS: dict[str, str] = {
     "antigravity": "Co-Authored-By: Antigravity <noreply@google.com>",
     "codex": "Co-Authored-By: Codex <noreply@openai.com>",
-    "claude": "Co-Authored-By: Claude <noreply@anthropic.com>",
+    "claude": "Co-Authored-By: Claude <noreply@anthropic.com>",  # legacy_compat
 }
 
 FACETED_BRANCH_RE = re.compile(r"^agent/([a-z0-9][a-z0-9._-]*)/(.+)$")
@@ -274,6 +278,47 @@ def classify_lease(
         except ValueError:
             pass
     return "orphaned_expired"
+
+
+def inspect_worktree_leases(
+    repo: str | Path,
+    *,
+    session_hash: str | None = None,
+    now: datetime | None = None,
+) -> list[dict[str, Any]]:
+    """Inspect agent-lease.json across all worktrees of `repo`, flagging zombie/expired leases."""
+    root = repo_toplevel(repo)
+    sess = session_hash or current_session_hash()
+    now_dt = now or utc_now()
+    findings: list[dict[str, Any]] = []
+    for wt in parse_worktrees(root):
+        wt_path = wt.get("path")
+        if not wt_path or not os.path.isdir(wt_path):
+            continue
+        lease = read_lease(wt_path)
+        if not lease:
+            continue
+        lease_branch = str(lease.get("branch") or "")
+        branch_exists = False
+        if lease_branch:
+            branch_exists = run_git(root, "show-ref", "--verify", "--quiet", f"refs/heads/{lease_branch}").returncode == 0
+        raw_status = classify_lease(lease, session_hash=sess, now=now_dt)
+        if not branch_exists:
+            status = "zombie_branch_absent"
+        else:
+            status = raw_status
+        findings.append({
+            "worktree": wt_path,
+            "lease_path": str(lease_path(wt_path)),
+            "branch": lease_branch,
+            "branch_exists": branch_exists,
+            "agent_runtime": lease.get("agent_runtime"),
+            "task_slug": lease.get("task_slug"),
+            "session_hash": lease.get("session_hash"),
+            "expires_at": lease.get("expires_at"),
+            "status": status,
+        })
+    return findings
 
 
 def parse_worktrees(repo: str | Path) -> list[dict[str, Any]]:
@@ -588,6 +633,110 @@ def collect_repo_health(
     }
 
 
+def repo_allows_host_paths(repo_root: str | Path) -> bool:
+    """Return True if host absolute paths are permitted in staged files for `repo_root`.
+
+    Allowed when either:
+    (a) `git config harness.guard.allowHostPaths=true` is explicitly set, or
+    (b) `git remote` is empty AND `git config codex.guard.publicRepo=true` is not set.
+    """
+    root = repo_toplevel(repo_root)
+    allow_cfg = run_git(root, "config", "--bool", "--get", "harness.guard.allowHostPaths")
+    if allow_cfg.returncode == 0:
+        val = allow_cfg.stdout.strip().lower()
+        if val == "true":
+            return True
+        if val == "false":
+            return False
+    pub_cfg = run_git(root, "config", "--bool", "--get", "codex.guard.publicRepo")
+    if pub_cfg.returncode == 0 and pub_cfg.stdout.strip().lower() == "true":
+        return False
+    remotes_res = run_git(root, "remote")
+    remotes = [r.strip() for r in remotes_res.stdout.splitlines() if r.strip()]
+    return len(remotes) == 0
+
+
+def discover_workspace_repos(workspace: str | Path, *, max_depth: int = 3) -> list[Path]:
+    """Return working Git repositories under `<workspace>` (up to `max_depth` levels)."""
+    ws = Path(os.path.realpath(str(workspace)))
+    repos: list[Path] = []
+    skip_names = {".git", "__pycache__", "node_modules", ".venv", "venv"}
+
+    def _walk(cur: Path, depth: int) -> None:
+        if depth > max_depth:
+            return
+        try:
+            children = sorted(cur.iterdir(), key=lambda p: p.name)
+        except OSError:
+            return
+        for child in children:
+            if not child.is_dir() or child.is_symlink():
+                continue
+            if child.name in skip_names or child.name.endswith("-worktrees"):
+                continue
+            if (child / ".git").exists():
+                repos.append(child)
+                continue
+            _walk(child, depth + 1)
+
+    if ws.is_dir():
+        _walk(ws, 1)
+    return repos
+
+
+def resolve_hook_templates_dir(
+    *,
+    repo: str | Path | None = None,
+    workspace: str | Path | None = None,
+    explicit_dir: str | Path | None = None,
+) -> Path | None:
+    """Locate the directory containing `pre-commit.sample` and `pre-push.sample`."""
+    candidates: list[Path] = []
+    if explicit_dir:
+        candidates.append(Path(explicit_dir))
+    script_root = Path(__file__).resolve()
+    for parent in script_root.parents:
+        candidates.append(parent / "governance" / "layer-4-hooks" / "git-hooks")
+    if repo:
+        rp = Path(os.path.realpath(str(repo)))
+        candidates.append(rp / "governance" / "layer-4-hooks" / "git-hooks")
+        candidates.append(rp.parent / "codex-skills-and-protocols" / "governance" / "layer-4-hooks" / "git-hooks")
+    if workspace:
+        ws = Path(os.path.realpath(str(workspace)))
+        candidates.append(ws / "10-projects" / "codex-skills-and-protocols" / "governance" / "layer-4-hooks" / "git-hooks")
+    for cand in candidates:
+        if (cand / "pre-commit.sample").is_file() and (cand / "pre-push.sample").is_file():
+            return cand
+    return None
+
+
+def install_repo_hooks(repo: str | Path, templates_dir: str | Path) -> dict[str, Any]:
+    """Atomically install executable `pre-commit` and `pre-push` hooks into `repo`."""
+    root = repo_toplevel(repo)
+    hooks_dir = repo_git_dir(root) / "hooks"
+    hooks_dir.mkdir(parents=True, exist_ok=True)
+    tdir = Path(templates_dir)
+    installed: list[str] = []
+    for hook_name in ("pre-commit", "pre-push"):
+        src = tdir / f"{hook_name}.sample"
+        if not src.is_file():
+            raise FileNotFoundError(f"Missing hook template: {src}")
+        content = src.read_bytes()
+        dst = hooks_dir / hook_name
+        fd, tmp_name = tempfile.mkstemp(prefix=f".{hook_name}.", dir=str(hooks_dir))
+        try:
+            with os.fdopen(fd, "wb") as fh:
+                fh.write(content)
+            os.chmod(tmp_name, 0o755)
+            os.replace(tmp_name, dst)
+        except Exception:
+            if os.path.exists(tmp_name):
+                os.unlink(tmp_name)
+            raise
+        installed.append(hook_name)
+    return {"repo": str(root), "hooks_dir": str(hooks_dir), "installed": installed}
+
+
 def check_staged_hygiene(
     repo: str | Path,
     *,
@@ -596,6 +745,7 @@ def check_staged_hygiene(
 ) -> dict[str, Any]:
     """Sandbox-safe staged-changes hygiene gate (no external tools required)."""
     root = repo_toplevel(repo)
+    effective_public_check = check_public_paths and not repo_allows_host_paths(root)
     res = run_git(root, "diff", "--cached", "--name-status", "-z")
     if res.returncode != 0:
         return {"ok": False, "errors": [f"git diff --cached failed: {res.stderr.strip()}"], "checked_files": 0}
@@ -629,7 +779,7 @@ def check_staged_hygiene(
             allowed_roots = (f"skills/{skill_name}/", f"plugins/{skill_name}/")
             if rel_path.startswith(("skills/", "plugins/")) and not rel_path.startswith(allowed_roots):
                 errors.append(f"File outside declared scope `{scope}`: {rel_path}")
-        if check_public_paths and rel_path.startswith(public_prefixes):
+        if effective_public_check and rel_path.startswith(public_prefixes):
             # Skip unit test files that may construct synthetic paths for negative tests
             if p.name.startswith("test_") or "/tests/" in f"/{rel_path}":
                 continue

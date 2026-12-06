@@ -24,14 +24,16 @@ if [ "$check_public" = "1" ] && [ -x "$checker" ]; then
 fi
 
 # Sandbox-safe built-in check (and private-repo mode when hooks.checkPublicPaths=false):
-# use bundled agent-git check-staged inside repo or installed plugin
+# use bundled agent-git check-staged inside repo or installed skill
 for candidate in \
+  "${AGENT_GIT_BIN:-}" \
   "$repo_root/skills/clean-worktree-guard/scripts/agent-git" \
   "$repo_root/scripts/agent-git" \
-  "$HOME/.gemini/config/plugins/codex-settings/skills/clean-worktree-guard/scripts/agent-git" \
+  "$HOME/.agents/skills/clean-worktree-guard/scripts/agent-git" \
+  "$HOME/.codex/skills/clean-worktree-guard/scripts/agent-git" \
   "$HOME/.local/bin/agent-git"
 do
-  if [ -r "$candidate" ]; then
+  if [ -n "$candidate" ] && [ -r "$candidate" ]; then
     if [ "$check_public" = "0" ]; then
       exec python3 -B "$candidate" check-staged --repo "$repo_root" --scope "$scope" --no-public-path-check
     else
@@ -39,6 +41,13 @@ do
     fi
   fi
 done
+if command -v agent-git >/dev/null 2>&1; then
+  if [ "$check_public" = "0" ]; then
+    exec agent-git check-staged --repo "$repo_root" --scope "$scope" --no-public-path-check
+  else
+    exec agent-git check-staged --repo "$repo_root" --scope "$scope"
+  fi
+fi
 
 if [ "${CLEAN_TREE_POLICY_BYPASS:-0}" = "1" ]; then
   echo "warning: clean tree policy checker is not executable ($checker), bypassed via CLEAN_TREE_POLICY_BYPASS=1" >&2

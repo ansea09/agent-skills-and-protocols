@@ -86,6 +86,51 @@ class AgentGitTests(unittest.TestCase):
         payload = json.loads(cls.stdout)
         self.assertEqual(payload["local_branch"]["status"], "deleted")
         self.assertEqual(payload["local_branch"]["mode"], "ancestor")
+        self.assertTrue(payload["lease_cleared"])
+        self.assertFalse(lib.lease_path(repo).exists())
+
+    def test_clean_tree_active_peer_lease_blocks_start_and_doctor_detects_zombie(self) -> None:
+        repo = _init_repo(self.root, "lease-mutex-repo")
+        res_a = self._ag(repo, "start", "--slug", "task-a", "--agent", "antigravity", "--session-id", "sess-A")
+        self.assertEqual(res_a.returncode, 0, res_a.stderr)
+        lease_before = lib.read_lease(repo)
+        self.assertIsNotNone(lease_before)
+
+        # Clean worktree, Session B tries to start without --isolated -> must be blocked and NOT overwrite lease
+        res_b = self._ag(repo, "start", "--slug", "task-b", "--agent", "codex", "--session-id", "sess-B")
+        self.assertEqual(res_b.returncode, 1)
+        self.assertIn("START_WORK_STATUS=blocked", res_b.stdout)
+        self.assertIn("START_WORK_REASON=active_peer_lease", res_b.stdout)
+        self.assertIn("ЗАПУСТИ agent-git start --isolated --slug task-b", res_b.stdout)
+        self.assertEqual(lib.read_lease(repo), lease_before)
+
+        # Session B with --isolated succeeds without touching main worktree lease
+        res_b_iso = self._ag(repo, "start", "--slug", "task-b", "--agent", "codex", "--isolated", "--session-id", "sess-B")
+        self.assertEqual(res_b_iso.returncode, 0, res_b_iso.stderr)
+        self.assertEqual(lib.read_lease(repo), lease_before)
+
+        # Session A merges into main and closes -> .git/agent-lease.json must be removed
+        tip_a = _run(["git", "rev-parse", "HEAD"], cwd=repo).stdout.strip()
+        subprocess.run(["git", "switch", "main"], cwd=repo, check=True, capture_output=True)
+        subprocess.run(["git", "merge", "--ff-only", "agent/antigravity/task-a"], cwd=repo, check=True, capture_output=True)
+        cls_a = self._ag(repo, "close", "--branch", "agent/antigravity/task-a", "--tip", tip_a, "--base", "main", "--session-id", "sess-A")
+        self.assertEqual(cls_a.returncode, 0, cls_a.stdout + cls_a.stderr)
+        self.assertFalse(lib.lease_path(repo).exists())
+
+        # Simulate zombie lease (branch does not exist) -> doctor must flag fail
+        lib.write_lease(
+            repo,
+            runtime="antigravity",
+            session_hash=lib.current_session_hash("sess-old"),
+            task_slug="ghost",
+            branch="agent/antigravity/ghost-deleted",
+            base_sha=tip_a,
+        )
+        doc = self._ag(repo, "doctor", "--json", "--repo", str(repo))
+        data = json.loads(doc.stdout)
+        by_name = {c["check"]: c for c in data["checks"]}
+        self.assertEqual(by_name["worktree_leases"]["status"], "fail")
+        self.assertIn("ghost-deleted", by_name["worktree_leases"]["detail"])
 
     def test_staged_hygiene_blocks_ds_store_and_host_path(self) -> None:
         repo = _init_repo(self.root, "hygiene-repo")
@@ -95,13 +140,56 @@ class AgentGitTests(unittest.TestCase):
         synthetic_host_path = "/" + "Users/" + "alice/secret.md"
         (repo / "docs" / "guide.md").write_text(f"bad path: {synthetic_host_path}\n", encoding="utf-8")
         subprocess.run(["git", "add", "docs/guide.md"], cwd=repo, check=True)
+
+        # Private local-only repo (no remote, publicRepo unset) allows host paths
+        self.assertTrue(lib.repo_allows_host_paths(repo))
+        self.assertEqual(self._ag(repo, "check-staged").returncode, 0)
+
+        # Marking repo as public (codex.guard.publicRepo=true) blocks host paths even without remote
+        subprocess.run(["git", "config", "codex.guard.publicRepo", "true"], cwd=repo, check=True)
+        self.assertFalse(lib.repo_allows_host_paths(repo))
         chk = self._ag(repo, "check-staged")
         self.assertEqual(chk.returncode, 1)
         self.assertIn("Local absolute host path", chk.stderr)
 
+        # Explicit harness.guard.allowHostPaths=true overrides and permits host paths
+        subprocess.run(["git", "config", "harness.guard.allowHostPaths", "true"], cwd=repo, check=True)
+        self.assertTrue(lib.repo_allows_host_paths(repo))
+        self.assertEqual(self._ag(repo, "check-staged").returncode, 0)
+
+        # Portable path passes in public mode too
+        subprocess.run(["git", "config", "--unset", "harness.guard.allowHostPaths"], cwd=repo, check=True)
         (repo / "docs" / "guide.md").write_text("portable path: $HOME/guide.md\n", encoding="utf-8")
         subprocess.run(["git", "add", "docs/guide.md"], cwd=repo, check=True)
         self.assertEqual(self._ag(repo, "check-staged").returncode, 0)
+
+    def test_doctor_install_hooks_single_and_workspace(self) -> None:
+        ws = self.root / "fake-ws"
+        r1 = _init_repo(ws / "projects", "proj-a")
+        r2 = _init_repo(ws / "docs" / "private", "retrospectives")
+        hooks_src = self.root / "hook-templates"
+        hooks_src.mkdir()
+        (hooks_src / "pre-commit.sample").write_text("#!/usr/bin/env bash\n# agent-git check-staged\nexit 0\n", encoding="utf-8")
+        (hooks_src / "pre-push.sample").write_text("#!/usr/bin/env bash\n# agent-git check-staged\nexit 0\n", encoding="utf-8")
+
+        res = self._ag(
+            r1,
+            "doctor",
+            "--workspace",
+            str(ws),
+            "--install-hooks",
+            "--hooks-source",
+            str(hooks_src),
+            "--json",
+        )
+        data = json.loads(res.stdout)
+        by_name = {c["check"]: c for c in data["checks"]}
+        for r in (r1, r2):
+            self.assertEqual(by_name[f"{r.name}:install_hooks"]["status"], "pass")
+            self.assertEqual(by_name[f"{r.name}:repo_pre_commit_sandbox"]["status"], "pass")
+            self.assertEqual(by_name[f"{r.name}:repo_pre_push_hook"]["status"], "pass")
+            self.assertTrue(os.access(r / ".git" / "hooks" / "pre-commit", os.X_OK))
+            self.assertTrue(os.access(r / ".git" / "hooks" / "pre-push", os.X_OK))
 
     def test_isolated_worktree_symlink_block_and_squash_close(self) -> None:
         repo = _init_repo(self.root, "wt-repo")

@@ -3,18 +3,37 @@ set -euo pipefail
 
 checker="${CLEAN_TREE_POLICY_CHECKER:-$HOME/.codex/tools/check-clean-tree-policy}"
 scope="${CLEAN_TREE_POLICY_SCOPE:-any}"
+repo_root="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
 
-if [ ! -x "$checker" ]; then
-  if [ "${CLEAN_TREE_POLICY_BYPASS:-0}" = "1" ]; then
-    echo "warning: clean tree policy checker is not executable ($checker), bypassed via CLEAN_TREE_POLICY_BYPASS=1" >&2
-  else
-    echo "error: clean tree policy checker is not executable: $checker" >&2
-    echo "error: pre-push failed closed (run outside sandbox, set CLEAN_TREE_POLICY_CHECKER, or use CLEAN_TREE_POLICY_BYPASS=1 only on explicit owner instruction)" >&2
-    exit 1
-  fi
-else
-  "$checker" --mode push --scope "$scope"
+if [ -x "$checker" ]; then
+  exec "$checker" --mode push --scope "$scope"
 fi
+
+# Sandbox-safe built-in fallback via bundled agent-git check-staged
+for candidate in \
+  "${AGENT_GIT_BIN:-}" \
+  "$repo_root/skills/clean-worktree-guard/scripts/agent-git" \
+  "$repo_root/scripts/agent-git" \
+  "$HOME/.agents/skills/clean-worktree-guard/scripts/agent-git" \
+  "$HOME/.codex/skills/clean-worktree-guard/scripts/agent-git" \
+  "$HOME/.local/bin/agent-git"
+do
+  if [ -n "$candidate" ] && [ -r "$candidate" ]; then
+    exec python3 -B "$candidate" check-staged --repo "$repo_root" --scope "$scope"
+  fi
+done
+if command -v agent-git >/dev/null 2>&1; then
+  exec agent-git check-staged --repo "$repo_root" --scope "$scope"
+fi
+
+if [ "${CLEAN_TREE_POLICY_BYPASS:-0}" = "1" ]; then
+  echo "warning: clean tree policy checker is not executable ($checker), bypassed via CLEAN_TREE_POLICY_BYPASS=1" >&2
+  exit 0
+fi
+
+echo "error: clean tree policy checker is not executable: $checker" >&2
+echo "error: pre-push failed closed (run outside sandbox, set CLEAN_TREE_POLICY_CHECKER, install agent-git, or use CLEAN_TREE_POLICY_BYPASS=1 only on explicit owner instruction)" >&2
+exit 1
 
 # Uncomment if the repository uses Git LFS:
 # command -v git-lfs >/dev/null 2>&1 || {

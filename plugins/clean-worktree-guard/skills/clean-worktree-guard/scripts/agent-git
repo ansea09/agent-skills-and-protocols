@@ -146,16 +146,30 @@ def _cmd_start(args: argparse.Namespace) -> int:
             print("START_WORK_REASON=detached_head")
             return 1
 
+        lease = lib.read_lease(root)
+        lease_state = lib.classify_lease(lease, session_hash=sess_hash)
+
         st = lib.run_git(root, "status", "--porcelain=v1", "--untracked-files=all")
         if st.stdout.strip():
-            lease = lib.read_lease(root)
-            lease_state = lib.classify_lease(lease, session_hash=sess_hash)
             print("START_WORK_STATUS=blocked")
             print("START_WORK_REASON=dirty_worktree")
             print(f"START_WORK_LEASE_STATUS={lease_state}")
             if lease:
                 print(f"START_WORK_LEASE_AGENT={lease.get('agent_runtime', 'unknown')}")
                 print(f"START_WORK_LEASE_SLUG={lease.get('task_slug', 'unknown')}")
+            return 1
+
+        if lease_state == "active_peer":
+            hint_slug = lib.sanitize_slug(args.slug or target_branch.split("/")[-1]) or "task"
+            print("START_WORK_STATUS=blocked")
+            print("START_WORK_REASON=active_peer_lease")
+            print(f"START_WORK_LEASE_STATUS={lease_state}")
+            if lease:
+                print(f"START_WORK_LEASE_AGENT={lease.get('agent_runtime', 'unknown')}")
+                print(f"START_WORK_LEASE_SLUG={lease.get('task_slug', 'unknown')}")
+                if lease.get("branch"):
+                    print(f"START_WORK_LEASE_BRANCH={lease['branch']}")
+            print(f"START_WORK_HINT=ЗАПУСТИ agent-git start --isolated --slug {hint_slug}")
             return 1
 
         if current_branch in lib.PROTECTED_BRANCHES:
@@ -291,6 +305,7 @@ def _cmd_close(args: argparse.Namespace) -> int:
 
     # 1. Symlink and worktree safety check
     removed_wt: str | None = None
+    lease_cleared = False
     if wt_entry:
         wt_path = Path(os.path.realpath(wt_entry["path"]))
         if wt_entry.get("locked"):
@@ -340,7 +355,7 @@ def _cmd_close(args: argparse.Namespace) -> int:
             if sw.returncode != 0:
                 print(json.dumps({"status": "deferred", "reason": "switch_to_base_failed", "stderr": sw.stderr.strip()}))
                 return 1
-            lib.clear_lease(wt_path)
+            lease_cleared = lib.clear_lease(wt_path)
 
     # 2. Delete local branch under reference-transaction hook from base worktree
     base_wt_path = next(
@@ -355,11 +370,16 @@ def _cmd_close(args: argparse.Namespace) -> int:
         allow_local_only=True,
         accept_squash=args.accept_squash,
     )
+    main_lease = lib.read_lease(main_wt["path"])
+    if main_lease and main_lease.get("branch") == branch:
+        lease_cleared = lib.clear_lease(main_wt["path"]) or lease_cleared
+
     result: dict[str, Any] = {
         "repo": str(root),
         "branch": branch,
         "tip": tip,
         "removed_worktree": removed_wt,
+        "lease_cleared": lease_cleared,
         "local_branch": del_res,
         "remote_branch": "not_requested",
     }
@@ -492,27 +512,73 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     except OSError as exc:
         add_check("layer2_size", "unknown", f"unreadable in current sandbox: {exc}")
 
-    # 3. Repository hook & parity checks if inside a repo
-    try:
-        root = lib.repo_toplevel(args.repo)
-        pre_commit = root / ".git" / "hooks" / "pre-commit"
-        if pre_commit.is_file():
+    # 3. Repository hook, lease & parity checks (single repo or --workspace)
+    target_repos: list[Path] = []
+    if args.workspace:
+        target_repos = lib.discover_workspace_repos(args.workspace)
+        if not target_repos:
+            add_check("workspace_repos", "fail", f"no Git repositories found under workspace {args.workspace}")
+    else:
+        try:
+            target_repos = [lib.repo_toplevel(args.repo)]
+        except RuntimeError:
+            add_check("repo_checks", "skipped", "not inside a Git repository")
+
+    templates_dir: Path | None = None
+    if args.install_hooks:
+        templates_dir = lib.resolve_hook_templates_dir(
+            repo=target_repos[0] if target_repos else args.repo,
+            workspace=args.workspace or None,
+            explicit_dir=args.hooks_source or None,
+        )
+        if templates_dir is None:
+            add_check("install_hooks", "fail", "cannot locate pre-commit.sample and pre-push.sample templates")
+
+    for root in target_repos:
+        label_prefix = f"{root.name}:" if args.workspace else ""
+        if args.install_hooks and templates_dir is not None:
+            try:
+                inst = lib.install_repo_hooks(root, templates_dir)
+                add_check(f"{label_prefix}install_hooks", "pass", f"installed {', '.join(inst['installed'])}")
+            except OSError as exc:
+                add_check(f"{label_prefix}install_hooks", "fail", str(exc))
+
+        hooks_dir = lib.repo_git_dir(root) / "hooks"
+        pre_commit = hooks_dir / "pre-commit"
+        if pre_commit.is_file() and os.access(pre_commit, os.X_OK):
             txt = pre_commit.read_text(encoding="utf-8", errors="replace")
             if "agent-git" in txt or "check-staged" in txt:
-                add_check("repo_pre_commit_sandbox", "pass", "pre-commit supports built-in sandbox-safe check-staged")
+                add_check(f"{label_prefix}repo_pre_commit_sandbox", "pass", "pre-commit supports built-in sandbox-safe check-staged")
             else:
-                add_check("repo_pre_commit_sandbox", "warn", "pre-commit relies only on external checker (may fail inside sandbox)")
+                add_check(f"{label_prefix}repo_pre_commit_sandbox", "warn", "pre-commit relies only on external checker (may fail inside sandbox)")
         else:
-            add_check("repo_pre_commit_sandbox", "warn", "no .git/hooks/pre-commit installed")
+            add_check(f"{label_prefix}repo_pre_commit_sandbox", "warn", "no executable .git/hooks/pre-commit installed")
+
+        pre_push = hooks_dir / "pre-push"
+        if pre_push.is_file() and os.access(pre_push, os.X_OK):
+            add_check(f"{label_prefix}repo_pre_push_hook", "pass", "executable .git/hooks/pre-push installed")
+        else:
+            add_check(f"{label_prefix}repo_pre_push_hook", "warn", "no executable .git/hooks/pre-push installed")
 
         # Staged vs plugin parity when running in codex-skills-and-protocols
         staged_cli = root / "skills" / "clean-worktree-guard" / "scripts" / "agent-git"
         plugin_cli = root / "plugins" / "clean-worktree-guard" / "skills" / "clean-worktree-guard" / "scripts" / "agent-git"
         if staged_cli.is_file() and plugin_cli.is_file():
             same = staged_cli.read_bytes() == plugin_cli.read_bytes()
-            add_check("plugin_parity:agent-git", "pass" if same else "fail", "staged matches plugins/" if same else "drift detected")
-    except RuntimeError:
-        add_check("repo_checks", "skipped", "not inside a Git repository")
+            add_check(f"{label_prefix}plugin_parity:agent-git", "pass" if same else "fail", "staged matches plugins/" if same else "drift detected")
+
+        # Stale / zombie WorktreeLease inspection
+        lease_findings = lib.inspect_worktree_leases(root)
+        zombies = [f for f in lease_findings if f["status"] == "zombie_branch_absent"]
+        expired = [f for f in lease_findings if f["status"] == "orphaned_expired"]
+        if zombies:
+            detail = ", ".join(f"{z['branch']}@{z['worktree']}" for z in zombies)
+            add_check(f"{label_prefix}worktree_leases", "fail", f"{len(zombies)} zombie lease(s) for absent branch: {detail}")
+        elif expired:
+            detail = ", ".join(f"{e['branch']}@{e['worktree']}" for e in expired)
+            add_check(f"{label_prefix}worktree_leases", "warn", f"{len(expired)} expired lease(s): {detail}")
+        else:
+            add_check(f"{label_prefix}worktree_leases", "pass", "no zombie or expired agent-lease.json files")
 
     # 4. Symlink check for any temporary *-worktrees directories next to current repo
     try:
@@ -604,6 +670,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_doc = sub.add_parser("doctor", help="Check parity and configuration across all 4 governance layers")
     p_doc.add_argument("--repo", default=".")
+    p_doc.add_argument("--workspace", default="", help="Check all working Git repositories under a Codex workspace root")
+    p_doc.add_argument("--install-hooks", action="store_true", help="Atomically install pre-commit and pre-push hooks")
+    p_doc.add_argument("--hooks-source", default="", help="Optional directory containing pre-commit.sample and pre-push.sample")
     p_doc.add_argument("--apply-recommended-git-config", action="store_true")
     p_doc.add_argument("--json", action="store_true")
     p_doc.set_defaults(func=_cmd_doctor)

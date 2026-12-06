@@ -1,6 +1,6 @@
 ---
 name: clean-worktree-guard
-description: Use before editing files in a local Git repository to enforce clean worktree admission, create or select a codex/task-slug branch before changes, and block edits when the repository is already dirty or on an unsafe branch. Trigger for clean worktree policy, pre-edit gate, start-work, separate task branch, avoiding dirty worktrees, repository file edits when this guard is installed as policy, review of merged local branches, and post-merge cleanup of the completed task branch.
+description: "Enforce clean Git worktree admission before local file edits: create/select an agent/runtime/task-slug branch (legacy codex/task-slug), block dirty/unsafe trees, and handle post-merge branch cleanup via agent-git or start-work."
 ---
 
 # Clean Worktree Guard
@@ -88,7 +88,7 @@ proof of actual admission for editing.
   continuing in a separately admitted clean worktree.
 - If neither `scripts/start-work.sh` nor the bundled skill script is available,
   perform the same logic manually: inspect `git status --short --branch`, block
-  dirty worktrees, and create a `codex/<task-slug>` branch from a clean
+  dirty worktrees, and create an `agent/<runtime>/<task-slug>` (or legacy `codex/<task-slug>`) branch from a clean
   protected branch before editing.
 
 ## Task Branch Lifecycle
