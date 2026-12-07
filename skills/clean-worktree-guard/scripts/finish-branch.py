@@ -70,9 +70,11 @@ def check_head_on_base(repo, base):
     raise Retain("head_not_on_base_branch", base_worktree=base_wt, hint=hint)
 
 
-def run_inspector(repo, branches, base_name):
+def run_inspector(repo, branches, base_name, verify_remote=False):
     cmd = [sys.executable, "-B", str(HERE.with_name("inspect-branches.py")),
            "--repo", str(repo), "--base", base_name]
+    if not verify_remote:
+        cmd.append("--local-only")
     for branch in branches:
         cmd.extend(["--only-branch", branch])
     proc = subprocess.run(cmd, capture_output=True, timeout=90)
@@ -97,8 +99,8 @@ def evaluate_inspected_branch(repo, report, branch, tip):
         raise Retain("branch_is_not_a_direct_ref")
 
 
-def inspect_candidate(repo, branch, tip, base_name):
-    report = run_inspector(repo, [branch], base_name)
+def inspect_candidate(repo, branch, tip, base_name, verify_remote=False):
+    report = run_inspector(repo, [branch], base_name, verify_remote=verify_remote)
     evaluate_inspected_branch(repo, report, branch, tip)
     return report["base"]
 
@@ -143,7 +145,12 @@ def validate_transaction(phase):
 
     if not seen_branches:
         return
-    report = run_inspector(expected["repo"], [b for b, _ in seen_branches], expected["base_name"])
+    report = run_inspector(
+        expected["repo"],
+        [b for b, _ in seen_branches],
+        expected["base_name"],
+        verify_remote=bool(expected.get("verify_remote", False)),
+    )
     if report["base"] != expected["base"]:
         raise Retain("base_changed_during_deletion")
     for branch, tip in seen_branches:
@@ -172,7 +179,7 @@ def _validate_branch_and_tip(repo, branch, tip):
         raise Retain("full_accepted_commit_required")
 
 
-def finish(repo, branch, tip, base_name):
+def finish(repo, branch, tip, base_name, verify_remote=False):
     _validate_branch_and_tip(repo, branch, tip)
     ref = "refs/heads/" + branch
     exists = git(repo, "show-ref", "--exists", ref).returncode
@@ -180,12 +187,21 @@ def finish(repo, branch, tip, base_name):
         return "already_absent"
     if exists != 0:
         raise Retain("local_ref_unreadable")
-    base = inspect_candidate(repo, branch, tip, base_name)
+    base = inspect_candidate(repo, branch, tip, base_name, verify_remote=verify_remote)
     check_head_on_base(repo, base)
-    check_server(repo, base)
+    if verify_remote:
+        check_server(repo, base)
 
     options = _prepare_hook_options(repo)
-    expected = dict(repo=str(repo), branch=branch, tip=tip, targets={ref: tip}, base_name=base_name, base=base)
+    expected = dict(
+        repo=str(repo),
+        branch=branch,
+        tip=tip,
+        targets={ref: tip},
+        base_name=base_name,
+        base=base,
+        verify_remote=verify_remote,
+    )
     env = dict(os.environ)
     env[EXPECTATION] = json.dumps(expected)
     result = git(repo, *options, "branch", "-d", "--", branch, env=env, timeout=None)
@@ -200,7 +216,7 @@ def finish(repo, branch, tip, base_name):
     raise Retain("post_delete_state_unknown")
 
 
-def finish_batch(repo, items, base_name):
+def finish_batch(repo, items, base_name, verify_remote=False):
     if not isinstance(items, list) or not items:
         raise Retain("invalid_batch_items")
 
@@ -235,7 +251,7 @@ def finish_batch(repo, items, base_name):
     extra = {}
     if present:
         try:
-            report = run_inspector(repo, [b for b, _ in present], base_name)
+            report = run_inspector(repo, [b for b, _ in present], base_name, verify_remote=verify_remote)
             base = report["base"]
             check_head_on_base(repo, base)
         except Retain as exc:
@@ -257,7 +273,8 @@ def finish_batch(repo, items, base_name):
 
     if admitted:
         try:
-            check_server(repo, base)
+            if verify_remote:
+                check_server(repo, base)
             options = _prepare_hook_options(repo)
         except Retain as exc:
             for branch, tip in admitted:
@@ -266,7 +283,13 @@ def finish_batch(repo, items, base_name):
 
     if admitted:
         targets = {"refs/heads/" + b: t for b, t in admitted}
-        expected = dict(repo=str(repo), targets=targets, base_name=base_name, base=base)
+        expected = dict(
+            repo=str(repo),
+            targets=targets,
+            base_name=base_name,
+            base=base,
+            verify_remote=verify_remote,
+        )
         env = dict(os.environ)
         env[EXPECTATION] = json.dumps(expected)
         result = git(repo, *options, "branch", "-d", "--", *[b for b, _ in admitted], env=env, timeout=None)
@@ -324,6 +347,8 @@ def main():
     parser.add_argument("--tip", help="Full head OID accepted for this task")
     parser.add_argument("--batch-json", help="Path to JSON list of {branch, tip} objects, or '-' for stdin")
     parser.add_argument("--base", required=True, help="Local branch tracking the published merge target")
+    parser.add_argument("--delete-remote", "--verify-remote", dest="verify_remote", action="store_true",
+                        help="Verify live remote server base via git ls-remote (required for remote deletion)")
     args = parser.parse_args()
     if args.batch_json:
         if args.branch or args.tip:
@@ -340,7 +365,7 @@ def main():
         try:
             raw_text = sys.stdin.read() if args.batch_json == "-" else Path(args.batch_json).read_text(encoding="utf-8")
             items = json.loads(raw_text)
-            payload = finish_batch(args.repo.resolve(), items, args.base)
+            payload = finish_batch(args.repo.resolve(), items, args.base, verify_remote=args.verify_remote)
         except (Retain, KeyError, ValueError, OSError, subprocess.TimeoutExpired) as exc:
             err_payload = dict(mode="batch", status="deferred", base=args.base, reason=str(exc))
             if isinstance(exc, Retain):
@@ -351,7 +376,7 @@ def main():
         return 0 if payload["status"] == "completed" else 1
 
     try:
-        status = finish(args.repo.resolve(), args.branch, args.tip, args.base)
+        status = finish(args.repo.resolve(), args.branch, args.tip, args.base, verify_remote=args.verify_remote)
     except Retain as exc:
         err_payload = dict(status="deferred", branch=args.branch, accepted_tip=args.tip, reason=exc.reason)
         err_payload.update(exc.details)

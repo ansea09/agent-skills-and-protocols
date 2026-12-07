@@ -71,6 +71,40 @@ INVISIBLE_UNICODE_SPACES = frozenset({
 SPACE_BEFORE_EXT_RE = re.compile(r" \.[^./\s]+$")
 NC6_SOFT_GATE_DIRS = frozenset({"docs", "50-publication-output", "20-client-work"})
 NC6_REPO_SOFT_GATE_DIRS = frozenset({"50-publication-output", "20-client-work"})
+NC6_E1_DOC_EXTENSIONS = frozenset({".md", ".docx", ".xlsx", ".pptx", ".pdf", ".html"})
+NC6_E1_BINARY_EXTENSIONS = frozenset({".docx", ".xlsx", ".pptx", ".pdf"})
+NC6_E1_EXEMPT_PREFIXES: tuple[str, ...] = (
+    "skills/",
+    "40-tools-runtime/",
+    "corpus/en/",
+    "contracts/",
+    "schemas/",
+    "scripts/",
+    "tests/",
+    "cmd/",
+    "internal/",
+    "pkg/",
+    ".github/",
+)
+NC6_E1_RESERVED_EXACT = frozenset({
+    "README.md",
+    "AGENTS.md",
+    "SKILL.md",
+    "SOURCE.md",
+    "HANDOFF.md",
+    "CHANGELOG.md",
+    "WORKSPACE-INDEX.md",
+    "SOURCE-MAP.md",
+    "SOURCES.md",
+    "VALIDATION.md",
+    "MONETIZATION-MODELS.md",
+})
+NC6_E1_BINARY_CYRILLIC_ZONES: tuple[str, ...] = (
+    "docs/reviews/",
+    "docs/private/",
+    "50-publication-output/",
+    "10-projects/Блог/",
+)
 DMY_DATE_IN_NAME_RE = re.compile(
     r"(?<!\d)(?:0[1-9]|[12]\d|3[01])\.(?:0[1-9]|1[0-2])\.(?:\d{2}|\d{4})(?!\d)"
 )
@@ -78,6 +112,21 @@ TAIL_ISO_DATE_MD_RE = re.compile(
     r".+[-_\s]\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])\.md$",
     re.IGNORECASE,
 )
+TAIL_ISO_DATE_STEM_RE = re.compile(
+    r".+[-_\s](?:\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])|\d{4}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01]))$",
+    re.IGNORECASE,
+)
+PURE_LATIN_SLUG_RE = re.compile(r"^[0-9a-z][0-9a-z._-]*$")
+NC6_E1_TRANSLIT_RE = re.compile(
+    r"(?<![a-z0-9])(?:"
+    r"otchet|analiz|razbor|politika|arhiv|arkhiv|plan[-_]realizacii|plan[-_]realizatsii|"
+    r"struktura|arhitektura|arkhitektura|millenialy|sravnenie|obzor|instrukciya|instruktsiya|"
+    r"vstrecha|zametka|zametki|spisok|proekt|zadacha|zadachi|rezultat|itogi|svodka|"
+    r"karta|skhema|reestr|opisanie|trebovaniya|stsenariy|scenariy|dogovor|spravka|pamyatka"
+    r")(?![a-z0-9])",
+    re.IGNORECASE,
+)
+ALLOW_ASCII_NAME_ENV = "AGENT_GIT_ALLOW_ASCII_NAME"
 
 ACTIVE_OP_MARKERS = (
     "MERGE_HEAD",
@@ -798,12 +847,65 @@ def _is_invisible_unicode_space(ch: str) -> bool:
     return ch in INVISIBLE_UNICODE_SPACES or unicodedata.category(ch) in ("Zs", "Zl", "Zp", "Cc")
 
 
+def _is_nc6_e1_reserved_name(name: str) -> bool:
+    if name in NC6_E1_RESERVED_EXACT:
+        return True
+    if name.startswith("LICENSE"):
+        return True
+    if name.endswith(".md") and (name.startswith("FINANCE-DPF") or name.startswith("MARKETING-DPF")):
+        return True
+    return False
+
+
+def _is_nc6_e1_exempt_path(rel_path: str) -> bool:
+    norm = rel_path.replace("\\", "/").lstrip("./")
+    if norm.startswith(NC6_E1_EXEMPT_PREFIXES):
+        return True
+    if "/corpus/en/" in f"/{norm}":
+        return True
+    return False
+
+
+def _has_cyrillic(text: str) -> bool:
+    return any("\u0400" <= ch <= "\u04ff" for ch in text)
+
+
+def _cyrillic_alpha_ratio(text: str) -> float:
+    cyr = 0
+    alpha = 0
+    for ch in text:
+        if ch.isalpha():
+            alpha += 1
+            if "\u0400" <= ch <= "\u04ff":
+                cyr += 1
+    return (cyr / alpha) if alpha > 0 else 0.0
+
+
+def _in_binary_cyrillic_zone(rel_path: str, repo_root: Path | None) -> bool:
+    norm = rel_path.replace("\\", "/").lstrip("./")
+    if norm.startswith(NC6_E1_BINARY_CYRILLIC_ZONES):
+        return True
+    if repo_root is not None:
+        parts = repo_root.parts
+        if "50-publication-output" in parts or repo_root.name == "Блог":
+            return True
+        if len(parts) >= 2 and parts[-2:] == ("docs", "private"):
+            return True
+        if len(parts) >= 3 and parts[-3:-1] == ("docs", "private"):
+            return True
+    return False
+
+
 def check_filename_hygiene(
     rel_path: str,
     *,
     repo_root: Path | None = None,
+    status: str = "A",
+    check_public: bool = False,
+    file_content: str | None = None,
+    allow_ascii_name: bool = False,
 ) -> tuple[list[str], list[str]]:
-    """Validate added/renamed staged path against NC-6 / Y5 filename hygiene rules.
+    """Validate added/renamed staged path against NC-6 / NC-6-E1 / Y5 filename hygiene rules.
 
     Returns `(errors, warnings)` where `errors` block the commit and `warnings` are advisory.
     """
@@ -842,7 +944,52 @@ def check_filename_hygiene(
     if SPACE_BEFORE_EXT_RE.search(p.name):
         errors.append(f"Space before file extension in staged filename: `{rel_path}`")
 
-    if p.suffix.lower() == ".md":
+    ext = p.suffix.lower()
+    effective_allow_ascii = allow_ascii_name or (os.environ.get(ALLOW_ASCII_NAME_ENV, "").strip() == "1")
+
+    # NC-6-E1 hard gate for newly Added (`status == "A"`) meaningful documents in private Russian repos
+    if (
+        status == "A"
+        and not check_public
+        and ext in NC6_E1_DOC_EXTENSIONS
+        and not _is_nc6_e1_exempt_path(rel_path)
+        and not _is_nc6_e1_reserved_name(p.name)
+    ):
+        has_bad_date = bool(DMY_DATE_IN_NAME_RE.search(p.stem) or TAIL_ISO_DATE_STEM_RE.match(p.stem))
+        if has_bad_date:
+            hint = "ADR-NNNN — Название.md" if "adr" in p.parts[:-1] else f"YYYY-MM-DD — Название{p.suffix}"
+            errors.append(
+                f"NC-6-E1 date placement violation for `{rel_path}`: "
+                f"use `{hint}` (or `ADR-NNNN — Название.md` in `docs/adr/`) instead of trailing or dotted dates"
+            )
+
+        if not effective_allow_ascii:
+            if ext in (".md", ".html"):
+                is_translit = bool(NC6_E1_TRANSLIT_RE.search(p.stem))
+                is_latin_slug = bool(PURE_LATIN_SLUG_RE.match(p.stem))
+                if file_content is not None:
+                    ratio = _cyrillic_alpha_ratio(file_content)
+                    if ratio >= 0.20 and (is_latin_slug or is_translit):
+                        errors.append(
+                            f"NC-6-E1 filename language violation for `{rel_path}`: "
+                            f"Russian document ({int(ratio * 100)}% Cyrillic) must use a Cyrillic title "
+                            f"(`YYYY-MM-DD — Название{p.suffix}`), not Latin kebab-case/translit "
+                            f"(use --allow-ascii-name or {ALLOW_ASCII_NAME_ENV}=1 for intentional English attachments)"
+                        )
+                elif is_translit:
+                    errors.append(
+                        f"NC-6-E1 translit filename violation for `{rel_path}`: "
+                        f"use Cyrillic title (`YYYY-MM-DD — Название{p.suffix}`) instead of Latin translit "
+                        f"(use --allow-ascii-name or {ALLOW_ASCII_NAME_ENV}=1 for intentional English attachments)"
+                    )
+            elif ext in NC6_E1_BINARY_EXTENSIONS:
+                if _in_binary_cyrillic_zone(rel_path, repo_root) and not _has_cyrillic(p.stem):
+                    errors.append(
+                        f"NC-6-E1 filename language violation for binary document `{rel_path}`: "
+                        f"require Cyrillic in the meaningful part of the filename "
+                        f"(use --allow-ascii-name or {ALLOW_ASCII_NAME_ENV}=1 for intentional English attachments)"
+                    )
+    elif ext == ".md":
         in_doc_zone = bool(NC6_SOFT_GATE_DIRS.intersection(p.parts[:-1])) or (
             repo_root is not None and bool(NC6_REPO_SOFT_GATE_DIRS.intersection(repo_root.parts))
         )
@@ -862,10 +1009,12 @@ def check_staged_hygiene(
     *,
     scope: str = "any",
     check_public_paths: bool = True,
+    allow_ascii_name: bool = False,
 ) -> dict[str, Any]:
     """Sandbox-safe staged-changes hygiene gate (no external tools required)."""
     root = repo_toplevel(repo)
     effective_public_check = check_public_paths and not repo_allows_host_paths(root)
+    effective_allow_ascii = allow_ascii_name or (os.environ.get(ALLOW_ASCII_NAME_ENV, "").strip() == "1")
     res = run_git(root, "diff", "--cached", "--name-status", "-z")
     if res.returncode != 0:
         return {
@@ -901,7 +1050,25 @@ def check_staged_hygiene(
             errors.append(f"Forbidden generated artifact staged: {rel_path}")
             continue
         if status.startswith(("A", "R")):
-            fn_errors, fn_warnings = check_filename_hygiene(rel_path, repo_root=root)
+            file_content: str | None = None
+            if (
+                status == "A"
+                and not effective_public_check
+                and p.suffix.lower() in (".md", ".html")
+                and not _is_nc6_e1_exempt_path(rel_path)
+                and not _is_nc6_e1_reserved_name(p.name)
+            ):
+                blob_nc6 = run_git(root, "show", f":{rel_path}")
+                if blob_nc6.returncode == 0:
+                    file_content = blob_nc6.stdout
+            fn_errors, fn_warnings = check_filename_hygiene(
+                rel_path,
+                repo_root=root,
+                status=status,
+                check_public=effective_public_check,
+                file_content=file_content,
+                allow_ascii_name=effective_allow_ascii,
+            )
             errors.extend(fn_errors)
             warnings.extend(fn_warnings)
         if scope.startswith("skill:"):
@@ -1032,10 +1199,21 @@ def delete_local_branch_guarded(
     branch: str,
     expected_tip: str,
     base_name: str,
-    allow_local_only: bool = False,
+    allow_local_only: bool = True,
+    verify_remote: bool = False,
     accept_squash: bool = False,
+    session_hash: str | None = None,
+    force_lease: bool = False,
 ) -> dict[str, Any]:
-    """Delete one verified local task branch under a command-scoped reference-transaction hook."""
+    """Delete one verified local task branch under a command-scoped reference-transaction hook.
+
+    Level 3 (local close, `verify_remote=False`): requires clean base worktree on `main`/`master`,
+    no active peer WorktreeLease, branch not checked out in any worktree, local ancestry
+    (`GIT_NO_REPLACE_OBJECTS=1 git merge-base --is-ancestor`), and command-scoped
+    `reference-transaction` tip lock — without calling network `git ls-remote`.
+    Level 1 (`verify_remote=True`, used with `--delete-remote`): additionally verifies live
+    server base via `git ls-remote`.
+    """
     root = repo_toplevel(repo)
     if not is_managed_task_branch(branch):
         return {"status": "deferred", "reason": "not_a_managed_task_branch"}
@@ -1063,19 +1241,33 @@ def delete_local_branch_guarded(
             "actual_head": head_ref or "detached",
         }
 
-    # Check server base unless local-only repo
-    if not base["local_only"]:
-        up = run_git(root, "for-each-ref", "--format=%(upstream:remotename)%09%(upstream:remoteref)", "--", base["local_ref"])
-        fields = up.stdout.rstrip("\n").split("\t")
-        if up.returncode != 0 or len(fields) != 2 or not fields[0] or not fields[1].startswith("refs/heads/"):
-            return {"status": "deferred", "reason": "base_remote_identity_unavailable"}
-        ls = run_git(root, "ls-remote", "--exit-code", "--refs", "--", fields[0], fields[1], timeout=20)
-        if ls.returncode != 0:
-            return {"status": "deferred", "reason": "live_server_base_unavailable"}
-        if ls.stdout.splitlines() != [f"{base['local_sha']}\t{fields[1]}"]:
-            return {"status": "deferred", "reason": "live_server_base_changed"}
-    elif not allow_local_only and base["has_remotes"]:
-        return {"status": "deferred", "reason": "base_has_no_remote_upstream"}
+    if not is_worktree_clean(root):
+        return {"status": "deferred", "reason": "worktree_dirty"}
+
+    lease = read_lease(root)
+    if lease and not force_lease:
+        sess = session_hash or current_session_hash()
+        if classify_lease(lease, session_hash=sess) == "active_peer" and lease.get("branch") != branch:
+            return {"status": "deferred", "reason": "active_peer_lease"}
+
+    worktrees = parse_worktrees(root)
+    if any(w.get("branch") == ref for w in worktrees):
+        return {"status": "deferred", "reason": "used_by_worktree"}
+
+    # Network `git ls-remote` is required ONLY when remote verification/deletion is requested
+    if verify_remote:
+        if not base["local_only"]:
+            up = run_git(root, "for-each-ref", "--format=%(upstream:remotename)%09%(upstream:remoteref)", "--", base["local_ref"])
+            fields = up.stdout.rstrip("\n").split("\t")
+            if up.returncode != 0 or len(fields) != 2 or not fields[0] or not fields[1].startswith("refs/heads/"):
+                return {"status": "deferred", "reason": "base_remote_identity_unavailable"}
+            ls = run_git(root, "ls-remote", "--exit-code", "--refs", "--", fields[0], fields[1], timeout=20)
+            if ls.returncode != 0:
+                return {"status": "deferred", "reason": "live_server_base_unavailable"}
+            if ls.stdout.splitlines() != [f"{base['local_sha']}\t{fields[1]}"]:
+                return {"status": "deferred", "reason": "live_server_base_changed"}
+        elif not allow_local_only and base["has_remotes"]:
+            return {"status": "deferred", "reason": "base_has_no_remote_upstream"}
 
     # Ancestry or verified squash-merge equivalence
     is_anc = run_git(root, "merge-base", "--is-ancestor", expected_tip, base["local_sha"]).returncode == 0

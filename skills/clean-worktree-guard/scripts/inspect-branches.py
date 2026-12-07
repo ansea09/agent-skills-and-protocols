@@ -173,7 +173,7 @@ def legacy_grafts_present(git):
         raise InspectionError("legacy_graft_state_unreadable") from exc
 
 
-def choose_base(git, refs, requested, configured):
+def choose_base(git, refs, requested, configured, allow_local_only=False):
     base = requested or (configured[-1] if configured else "")
     if base:
         local = base if base.startswith("refs/heads/") else "refs/heads/" + base
@@ -181,8 +181,11 @@ def choose_base(git, refs, requested, configured):
         if local not in refs:
             return None, "selected_local_base_missing"
         remote = refs[local]["upstream"]
-        if not remote.startswith("refs/remotes/") or remote not in refs:
+        has_remote = bool(remote and remote.startswith("refs/remotes/") and remote in refs)
+        if not has_remote and not allow_local_only:
             return None, "selected_base_needs_existing_remote_upstream"
+        if not has_remote:
+            remote = None
     else:
         remote_defaults = {
             data["symref"] for ref, data in refs.items()
@@ -191,14 +194,22 @@ def choose_base(git, refs, requested, configured):
         }
         pairs = [(ref, data["upstream"]) for ref, data in refs.items()
                  if ref.startswith("refs/heads/") and data["upstream"] in remote_defaults]
-        if len(pairs) != 1:
+        if len(pairs) == 1:
+            local, remote = pairs[0]
+            source = "remote_head_upstream_pair"
+        elif allow_local_only:
+            local = next((r for r in ("refs/heads/main", "refs/heads/master") if r in refs), None)
+            if not local:
+                return None, "selected_local_base_missing"
+            up = refs[local]["upstream"]
+            remote = up if (up and up.startswith("refs/remotes/") and up in refs) else None
+            source = "local_default_branch"
+        else:
             return None, "select_cleanup_base_no_unique_remote_head_upstream_pair"
-        local, remote = pairs[0]
-        source = "remote_head_upstream_pair"
     return {
         "source": source, "local_ref": local, "local_sha": refs[local]["oid"],
-        "remote_ref": remote, "remote_sha": refs[remote]["oid"],
-        "remote_state": "cached_refs_not_refreshed",
+        "remote_ref": remote, "remote_sha": refs[remote]["oid"] if remote else None,
+        "remote_state": "local_only_not_checked" if allow_local_only else "cached_refs_not_refreshed",
     }, None
 
 
@@ -253,12 +264,13 @@ def inspect(args):
         if legacy_grafts_present(git):
             report["errors"].append("legacy_grafts_require_manual_review")
             return report
-        base, error = choose_base(git, refs, args.base, base_config)
+        local_only = bool(getattr(args, "local_only", False))
+        base, error = choose_base(git, refs, args.base, base_config, allow_local_only=local_only)
         if error:
             report.update(status="needs_base", errors=[error])
             return report
         report["base"] = base
-        if base["local_sha"] != base["remote_sha"]:
+        if not local_only and base["local_sha"] != base["remote_sha"]:
             report.update(status="base_not_synced", errors=["local_and_cached_remote_base_differ"])
             return report
         merged_text, _ = git.run("for-each-ref", "--merged=" + base["local_sha"],
@@ -376,6 +388,7 @@ def main():
     parser.add_argument("--task-prefix", default="codex")
     parser.add_argument("--requested", default="")
     parser.add_argument("--base", default="", help="Local base branch with a remote upstream")
+    parser.add_argument("--local-only", action="store_true", help="Inspect against local base branch without requiring remote sync")
     parser.add_argument("--only-branch", action="append", help="Inspect one or more exact local branches for task closure")
     parser.add_argument("--guard-output", action="store_true")
     args = parser.parse_args()

@@ -228,6 +228,7 @@ def _cmd_check_staged(args: argparse.Namespace) -> int:
         args.repo,
         scope=args.scope,
         check_public_paths=not args.no_public_path_check,
+        allow_ascii_name=args.allow_ascii_name,
     )
     if args.json:
         print(json.dumps(res, ensure_ascii=False, indent=2))
@@ -260,7 +261,7 @@ def _cmd_commit(args: argparse.Namespace) -> int:
             return add_res.returncode
 
     if not args.skip_check:
-        hyg = lib.check_staged_hygiene(root, scope=args.scope)
+        hyg = lib.check_staged_hygiene(root, scope=args.scope, allow_ascii_name=args.allow_ascii_name)
         for warn in hyg.get("warnings", []):
             sys.stderr.write(f"WARNING: {warn}\n")
         if not hyg["ok"]:
@@ -374,7 +375,10 @@ def _cmd_close(args: argparse.Namespace) -> int:
         expected_tip=tip,
         base_name=base["local_name"],
         allow_local_only=True,
+        verify_remote=args.delete_remote,
         accept_squash=args.accept_squash,
+        session_hash=sess_hash,
+        force_lease=args.force_lease,
     )
     main_lease = lib.read_lease(main_wt["path"])
     if main_lease and main_lease.get("branch") == branch:
@@ -644,6 +648,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_chk.add_argument("--repo", default=".")
     p_chk.add_argument("--scope", default="any")
     p_chk.add_argument("--no-public-path-check", action="store_true")
+    p_chk.add_argument("--allow-ascii-name", action="store_true", help="Bypass NC-6-E1 Cyrillic filename requirement for intentional English attachments")
     p_chk.add_argument("--json", action="store_true")
     p_chk.set_defaults(func=_cmd_check_staged)
 
@@ -657,6 +662,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_com.add_argument("--amend", action="store_true")
     p_com.add_argument("--no-trailer", action="store_true")
     p_com.add_argument("--allow-main", action="store_true")
+    p_com.add_argument("--allow-ascii-name", action="store_true", help="Bypass NC-6-E1 Cyrillic filename requirement for intentional English attachments")
     p_com.add_argument("--skip-check", action="store_true")
     p_com.add_argument("paths", nargs="*")
     p_com.set_defaults(func=_cmd_commit)

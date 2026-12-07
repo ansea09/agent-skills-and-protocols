@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-checker="${CLEAN_TREE_POLICY_CHECKER:-$HOME/.codex/tools/check-clean-tree-policy}"
 scope="${CLEAN_TREE_POLICY_SCOPE:-any}"
 repo_root="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
 
@@ -19,17 +18,26 @@ case "$public_paths" in
     ;;
 esac
 
-if [ "$check_public" = "1" ] && [ -x "$checker" ]; then
-  exec "$checker" --mode staged --scope "$scope"
-fi
+# Discover workspace-local 40-tools-runtime/harness/bin/agent-git portably
+# (readable in both Antigravity and Codex CLI sandboxes without $HOME/.gemini).
+runtime_agent_git=""
+search_dir="$repo_root"
+while [ -n "$search_dir" ] && [ "$search_dir" != "/" ]; do
+  if [ -r "$search_dir/40-tools-runtime/harness/bin/agent-git" ]; then
+    runtime_agent_git="$search_dir/40-tools-runtime/harness/bin/agent-git"
+    break
+  fi
+  parent_dir="$(dirname "$search_dir")"
+  [ "$parent_dir" = "$search_dir" ] && break
+  search_dir="$parent_dir"
+done
 
-# Sandbox-safe built-in check (and private-repo mode when hooks.checkPublicPaths=false):
-# use bundled agent-git check-staged inside repo or installed skill
+# Sandbox-safe built-in staged hygiene check (public and private repos)
 for candidate in \
   "${AGENT_GIT_BIN:-}" \
+  "$runtime_agent_git" \
   "$repo_root/skills/clean-worktree-guard/scripts/agent-git" \
-  "$repo_root/scripts/agent-git" \
-  "$HOME/.agents/skills/clean-worktree-guard/scripts/agent-git" \
+  "$HOME/.gemini/config/plugins/codex-settings/skills/clean-worktree-guard/scripts/agent-git" \
   "$HOME/.codex/skills/clean-worktree-guard/scripts/agent-git" \
   "$HOME/.local/bin/agent-git"
 do
@@ -50,10 +58,10 @@ if command -v agent-git >/dev/null 2>&1; then
 fi
 
 if [ "${CLEAN_TREE_POLICY_BYPASS:-0}" = "1" ]; then
-  echo "warning: clean tree policy checker is not executable ($checker), bypassed via CLEAN_TREE_POLICY_BYPASS=1" >&2
+  echo "warning: built-in agent-git check-staged is not available, bypassed via CLEAN_TREE_POLICY_BYPASS=1" >&2
   exit 0
 fi
 
-echo "error: neither $checker nor built-in agent-git check-staged is executable" >&2
-echo "error: pre-commit failed closed (set CLEAN_TREE_POLICY_CHECKER, install agent-git, or use CLEAN_TREE_POLICY_BYPASS=1 only on explicit owner instruction)" >&2
+echo "error: built-in agent-git check-staged is not executable or readable" >&2
+echo "error: pre-commit failed closed (set AGENT_GIT_BIN, install agent-git, or use CLEAN_TREE_POLICY_BYPASS=1 only on explicit owner instruction)" >&2
 exit 1
