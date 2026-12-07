@@ -85,6 +85,11 @@ NC6_E1_EXEMPT_PREFIXES: tuple[str, ...] = (
     "internal/",
     "pkg/",
     ".github/",
+    "plugin/",
+    "codex/",
+    "guides/",
+    "manifests/",
+    "evals/",
 )
 NC6_E1_RESERVED_EXACT = frozenset({
     "README.md",
@@ -98,6 +103,11 @@ NC6_E1_RESERVED_EXACT = frozenset({
     "SOURCES.md",
     "VALIDATION.md",
     "MONETIZATION-MODELS.md",
+    "TEMPLATES.md",
+    "ARCHITECTURE.md",
+    "DECISIONS.md",
+    "QUANTUM-SOURCE-NOTE.md",
+    "WEALTH-AND-UNCERTAINTY-SOURCE-NOTE.md",
 })
 NC6_E1_BINARY_CYRILLIC_ZONES: tuple[str, ...] = (
     "docs/reviews/",

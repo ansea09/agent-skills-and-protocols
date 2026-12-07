@@ -662,7 +662,11 @@ class AgentGitTests(unittest.TestCase):
         self.assertEqual(self._ag(repo, "check-staged").returncode, 1)
 
         # 4. Forward --allow-ascii-name to real installed pre-commit hook on `agent-git commit`
-        sample = Path(__file__).resolve().parents[3] / "governance" / "layer-4-hooks" / "git-hooks" / "pre-commit.sample"
+        sample = next(
+            p / "governance" / "layer-4-hooks" / "git-hooks" / "pre-commit.sample"
+            for p in Path(__file__).resolve().parents
+            if (p / "governance" / "layer-4-hooks" / "git-hooks" / "pre-commit.sample").is_file()
+        )
         hook = repo / ".git" / "hooks" / "pre-commit"
         hook.write_bytes(sample.read_bytes())
         hook.chmod(0o755)
@@ -759,6 +763,25 @@ class AgentGitTests(unittest.TestCase):
             lib.resolve_worktrees_container(outside_repo, env={}),
             (self.root / "standalone" / "plain-repo-worktrees").resolve(),
         )
+
+    def test_nc6_e1_exempt_prefixes_and_reserved_exact_wp14(self) -> None:
+        ru_body = "Русский текст документа для проверки исключений префиксов и резервных имён."
+        for rel in (
+            "plugin/rules/editorial-voice.md",
+            "codex/rules-summary.md",
+            "guides/FIN.G02-usage-guide.md",
+            "manifests/workspace-notes.md",
+            "evals/routing-cases.md",
+            "TEMPLATES.md",
+            "ARCHITECTURE.md",
+            "DECISIONS.md",
+            "QUANTUM-SOURCE-NOTE.md",
+            "WEALTH-AND-UNCERTAINTY-SOURCE-NOTE.md",
+        ):
+            errs, _ = lib.check_filename_hygiene(
+                rel, status="A", check_public=False, file_content=ru_body
+            )
+            self.assertEqual(errs, [], f"Expected exempt/reserved path to pass NC-6-E1: {rel} -> {errs}")
 
 
 if __name__ == "__main__":

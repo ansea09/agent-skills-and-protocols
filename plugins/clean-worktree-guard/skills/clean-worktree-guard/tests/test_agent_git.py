@@ -82,7 +82,9 @@ class AgentGitTests(unittest.TestCase):
         subprocess.run(["git", "switch", "main"], cwd=repo, check=True, capture_output=True)
         subprocess.run(["git", "merge", "--ff-only", "agent/antigravity/my-feature"], cwd=repo, check=True, capture_output=True)
 
-        cls = self._ag(repo, "close", "--branch", "agent/antigravity/my-feature", "--tip", tip, "--base", "main")
+        cls = self._ag(
+            repo, "close", "--branch", "agent/antigravity/my-feature", "--tip", tip, "--base", "main", "--session-id", "sess-A",
+        )
         self.assertEqual(cls.returncode, 0, cls.stdout + cls.stderr)
         payload = json.loads(cls.stdout)
         self.assertEqual(payload["local_branch"]["status"], "deleted")
@@ -370,12 +372,18 @@ class AgentGitTests(unittest.TestCase):
             "50-publication-output/21.08.26 Сценарий.md",
             "20-client-work/antria/Описание от 02.09.2026.md",
         ):
-            errs, warns = lib.check_filename_hygiene(warn_rel)
-            self.assertEqual(errs, [], msg=warn_rel)
-            self.assertEqual(len(warns), 1, msg=warn_rel)
-            self.assertIn("NC-6 date placement warning", warns[0])
+            # In private repos (default check_public=False, status='A'), NC-6-E1 blocks bad dates
+            errs_e1, _ = lib.check_filename_hygiene(warn_rel)
+            self.assertTrue(errs_e1, msg=f"expected NC-6-E1 block for {warn_rel}")
+            self.assertTrue(any("NC-6-E1 date placement violation" in e for e in errs_e1), msg=errs_e1)
 
-        # Outside soft-gate zones, trailing date in .md produces neither error nor warning
+            # In public repos (check_public=True), soft warning is emitted instead of hard block
+            errs_pub, warns_pub = lib.check_filename_hygiene(warn_rel, check_public=True)
+            self.assertEqual(errs_pub, [], msg=warn_rel)
+            self.assertEqual(len(warns_pub), 1, msg=warn_rel)
+            self.assertIn("NC-6 date placement warning", warns_pub[0])
+
+        # Outside soft-gate zones and in exempt prefixes (tests/), trailing date produces neither error nor warning
         errs_other, warns_other = lib.check_filename_hygiene("tests/fixture-2026-12-06.md")
         self.assertEqual(errs_other, [])
         self.assertEqual(warns_other, [])
@@ -429,23 +437,275 @@ class AgentGitTests(unittest.TestCase):
             check=True,
         )
 
-        # Tail date in `docs/` emits soft WARNING on stderr and in JSON, but exits 0 (non-blocking!)
+        # Tail date in `docs/` in private repo is BLOCKED by NC-6-E1 on Added (`A`)
         tail_doc = repo / "docs" / "legacy-slug-2026-12-06.md"
         tail_doc.write_text("# Legacy\n", encoding="utf-8")
         subprocess.run(["git", "add", "--", "docs/legacy-slug-2026-12-06.md"], cwd=repo, check=True)
-        chk_warn = self._ag(repo, "check-staged")
-        self.assertEqual(chk_warn.returncode, 0, chk_warn.stderr)
-        self.assertIn("WARNING: NC-6 date placement warning", chk_warn.stderr)
-        c_warn = self._ag(repo, "commit", "-m", "docs: add legacy slug", "--agent", "antigravity")
-        self.assertEqual(c_warn.returncode, 0, c_warn.stderr)
-        self.assertIn("WARNING: NC-6 date placement warning", c_warn.stderr)
+        chk_block = self._ag(repo, "check-staged")
+        self.assertEqual(chk_block.returncode, 1, chk_block.stdout + chk_block.stderr)
+        self.assertIn("NC-6-E1 date placement violation", chk_block.stderr)
 
-        # Modifying (`M`) an already-tracked file does not re-trigger `A`/`R` warning/block
-        tail_doc.write_text("# Legacy updated\n", encoding="utf-8")
+        # Commit legacy file via --skip-check to simulate an already-tracked file, then modify (`M`)
+        c_legacy = self._ag(repo, "commit", "--skip-check", "-m", "docs: seed legacy slug", "--agent", "antigravity")
+        self.assertEqual(c_legacy.returncode, 0, c_legacy.stderr)
+
+        # Modifying (`M`) an already-tracked file NEVER triggers NC-6-E1 block or warning
+        tail_doc.write_text("# Legacy updated на русском языке для проверки статуса M\n", encoding="utf-8")
         subprocess.run(["git", "add", "--", "docs/legacy-slug-2026-12-06.md"], cwd=repo, check=True)
         chk_mod = self._ag(repo, "check-staged", "--json")
-        self.assertEqual(chk_mod.returncode, 0)
+        self.assertEqual(chk_mod.returncode, 0, chk_mod.stdout + chk_mod.stderr)
+        self.assertEqual(json.loads(chk_mod.stdout)["errors"], [])
         self.assertEqual(json.loads(chk_mod.stdout)["warnings"], [])
+
+    def test_nc6_e1_russian_slugs_translit_exemptions_bypass_and_binary(self) -> None:
+        repo = _init_repo(self.root, "nc6-e1-private")
+        self.assertEqual(self._ag(repo, "start", "--slug", "nc6-e1", "--agent", "antigravity").returncode, 0)
+        ru_body = "# Тестовый документ\n\nЭтот документ написан на русском языке для проверки привратника.\n"
+
+        # 1. Russian doc with Latin kebab-case slug -> BLOCK
+        (repo / "docs").mkdir()
+        f1 = repo / "docs" / "2026-12-07-test-slug.md"
+        f1.write_text(ru_body, encoding="utf-8")
+        subprocess.run(["git", "add", "--", "docs/2026-12-07-test-slug.md"], cwd=repo, check=True)
+        r1 = self._ag(repo, "check-staged")
+        self.assertEqual(r1.returncode, 1)
+        self.assertIn("NC-6-E1 filename language violation", r1.stderr)
+
+        # Bypass via --allow-ascii-name -> PASS
+        self.assertEqual(self._ag(repo, "check-staged", "--allow-ascii-name").returncode, 0)
+        # Bypass via AGENT_GIT_ALLOW_ASCII_NAME=1 -> PASS
+        self.assertEqual(
+            self._ag(repo, "check-staged", env={"AGENT_GIT_ALLOW_ASCII_NAME": "1"}).returncode,
+            0,
+        )
+        subprocess.run(["git", "reset", "-q", "HEAD"], cwd=repo, check=True)
+        f1.unlink()
+
+        # 2. Russian doc with translit name -> BLOCK
+        f2 = repo / "docs" / "otchet-test.md"
+        f2.write_text(ru_body, encoding="utf-8")
+        subprocess.run(["git", "add", "--", "docs/otchet-test.md"], cwd=repo, check=True)
+        r2 = self._ag(repo, "check-staged")
+        self.assertEqual(r2.returncode, 1)
+        self.assertIn("NC-6-E1", r2.stderr)
+        subprocess.run(["git", "reset", "-q", "HEAD"], cwd=repo, check=True)
+        f2.unlink()
+
+        # 3. Canonical Cyrillic doc -> PASS
+        f3 = repo / "docs" / "2026-12-07 — Тестовый отчёт.md"
+        f3.write_text(ru_body, encoding="utf-8")
+        subprocess.run(["git", "add", "--", "docs/2026-12-07 — Тестовый отчёт.md"], cwd=repo, check=True)
+        r3 = self._ag(repo, "check-staged")
+        self.assertEqual(r3.returncode, 0, r3.stderr)
+        subprocess.run(["git", "reset", "-q", "HEAD"], cwd=repo, check=True)
+        f3.unlink()
+
+        # 4. English .md in exempt prefixes (corpus/en/, skills/) and reserved names -> PASS
+        for rel in (
+            "corpus/en/2026-12-07-english-guide.md",
+            "skills/demo-skill/otchet-helper.md",
+            "docs/FINANCE-DPF-0.3.md",
+            "docs/AGENTS.md",
+        ):
+            target = repo / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text("# English Guide\n\nThis is purely English documentation.\n", encoding="utf-8")
+            subprocess.run(["git", "add", "--", rel], cwd=repo, check=True)
+        r4 = self._ag(repo, "check-staged")
+        self.assertEqual(r4.returncode, 0, r4.stderr)
+        subprocess.run(["git", "reset", "-q", "HEAD"], cwd=repo, check=True)
+
+        # 5. Binary document in docs/reviews/ without Cyrillic -> BLOCK; with Cyrillic -> PASS
+        (repo / "docs" / "reviews").mkdir(parents=True, exist_ok=True)
+        bad_pdf = repo / "docs" / "reviews" / "report-summary.pdf"
+        bad_pdf.write_bytes(b"%PDF-1.4\n")
+        subprocess.run(["git", "add", "--", "docs/reviews/report-summary.pdf"], cwd=repo, check=True)
+        r5 = self._ag(repo, "check-staged")
+        self.assertEqual(r5.returncode, 1)
+        self.assertIn("binary document", r5.stderr)
+        subprocess.run(["git", "reset", "-q", "HEAD"], cwd=repo, check=True)
+        bad_pdf.unlink()
+
+        good_pdf = repo / "docs" / "reviews" / "2026-12-07 — Итоговый отчёт.pdf"
+        good_pdf.write_bytes(b"%PDF-1.4\n")
+        subprocess.run(["git", "add", "--", "docs/reviews/2026-12-07 — Итоговый отчёт.pdf"], cwd=repo, check=True)
+        self.assertEqual(self._ag(repo, "check-staged").returncode, 0)
+
+    def test_local_close_with_remote_ahead_does_not_require_network(self) -> None:
+        bare = self.root / "origin.git"
+        subprocess.run(["git", "init", "--bare", "-b", "main", str(bare)], check=True, capture_output=True)
+        repo = _init_repo(self.root, "remote-ahead-repo")
+        subprocess.run(["git", "remote", "add", "origin", str(bare)], cwd=repo, check=True, capture_output=True)
+        subprocess.run(["git", "push", "-u", "origin", "main"], cwd=repo, check=True, capture_output=True)
+
+        # Create task branch, commit, merge into local main (now local main is ahead of origin/main)
+        self.assertEqual(self._ag(repo, "start", "--slug", "offline-close", "--agent", "antigravity").returncode, 0)
+        (repo / "local.txt").write_text("ok\n", encoding="utf-8")
+        self.assertEqual(
+            self._ag(repo, "commit", "-m", "feat: offline", "--agent", "antigravity", "--", "local.txt").returncode,
+            0,
+        )
+        tip = _run(["git", "rev-parse", "HEAD"], cwd=repo).stdout.strip()
+        subprocess.run(["git", "switch", "main"], cwd=repo, check=True, capture_output=True)
+        subprocess.run(["git", "merge", "--ff-only", "agent/antigravity/offline-close"], cwd=repo, check=True, capture_output=True)
+
+        # Point origin to a nonexistent path to prove ls-remote is NOT called during local close
+        subprocess.run(["git", "remote", "set-url", "origin", str(self.root / "unreachable.git")], cwd=repo, check=True)
+
+        cls = self._ag(repo, "close", "--branch", "agent/antigravity/offline-close", "--tip", tip, "--base", "main")
+        self.assertEqual(cls.returncode, 0, cls.stdout + cls.stderr)
+        payload = json.loads(cls.stdout)
+        self.assertEqual(payload["local_branch"]["status"], "deleted")
+        self.assertEqual(payload["remote_branch"], "not_requested")
+
+    def test_close_delete_remote_verifies_published_base_even_when_local_absent(self) -> None:
+        bare = self.root / "origin-remote.git"
+        subprocess.run(["git", "init", "--bare", "-b", "main", str(bare)], check=True, capture_output=True)
+        repo = _init_repo(self.root, "remote-close-repo")
+        subprocess.run(["git", "remote", "add", "origin", str(bare)], cwd=repo, check=True, capture_output=True)
+        subprocess.run(["git", "push", "-u", "origin", "main"], cwd=repo, check=True, capture_output=True)
+
+        self.assertEqual(self._ag(repo, "start", "--slug", "published-check", "--agent", "antigravity").returncode, 0)
+        (repo / "work.txt").write_text("published\n", encoding="utf-8")
+        self.assertEqual(
+            self._ag(repo, "commit", "-m", "feat: work", "--agent", "antigravity", "--", "work.txt").returncode,
+            0,
+        )
+        tip = _run(["git", "rev-parse", "HEAD"], cwd=repo).stdout.strip()
+        subprocess.run(["git", "push", "origin", "agent/antigravity/published-check"], cwd=repo, check=True, capture_output=True)
+        subprocess.run(["git", "switch", "main"], cwd=repo, check=True, capture_output=True)
+        subprocess.run(["git", "merge", "--ff-only", "agent/antigravity/published-check"], cwd=repo, check=True, capture_output=True)
+
+        # 1. Offline local close removes local branch while main is still unpublished on origin
+        cls_local = self._ag(repo, "close", "--branch", "agent/antigravity/published-check", "--tip", tip, "--base", "main")
+        self.assertEqual(cls_local.returncode, 0, cls_local.stdout + cls_local.stderr)
+
+        # 2. Retry with --delete-remote MUST defer because origin/main does NOT contain tip yet
+        cls_rem_fail = self._ag(
+            repo, "close", "--branch", "agent/antigravity/published-check", "--tip", tip, "--base", "main", "--delete-remote",
+        )
+        self.assertEqual(cls_rem_fail.returncode, 1, cls_rem_fail.stdout + cls_rem_fail.stderr)
+        data_fail = json.loads(cls_rem_fail.stdout)
+        self.assertEqual(data_fail["local_branch"]["status"], "already_absent")
+        self.assertIn("live_server_base_changed", data_fail["remote_branch"])
+        # Remote branch must still exist!
+        ls_still = _run(["git", "ls-remote", "--heads", "origin", "refs/heads/agent/antigravity/published-check"], cwd=repo)
+        self.assertIn(tip, ls_still.stdout)
+
+        # 3. Push main to origin, then --delete-remote succeeds and deletes the remote branch
+        subprocess.run(["git", "push", "origin", "main"], cwd=repo, check=True, capture_output=True)
+        cls_rem_ok = self._ag(
+            repo, "close", "--branch", "agent/antigravity/published-check", "--tip", tip, "--base", "main", "--delete-remote",
+        )
+        self.assertEqual(cls_rem_ok.returncode, 0, cls_rem_ok.stdout + cls_rem_ok.stderr)
+        data_ok = json.loads(cls_rem_ok.stdout)
+        self.assertEqual(data_ok["remote_branch"], "deleted")
+        ls_gone = _run(["git", "ls-remote", "--heads", "origin", "refs/heads/agent/antigravity/published-check"], cwd=repo)
+        self.assertEqual(ls_gone.stdout.strip(), "")
+
+    def test_close_honors_peer_lease_even_when_branch_matches(self) -> None:
+        repo = _init_repo(self.root, "peer-lease-close")
+        self.assertEqual(
+            self._ag(repo, "start", "--slug", "peer-task", "--agent", "antigravity", "--session-id", "peer-sess").returncode,
+            0,
+        )
+        (repo / "p.txt").write_text("peer\n", encoding="utf-8")
+        self.assertEqual(
+            self._ag(repo, "commit", "-m", "feat: peer", "--agent", "antigravity", "--", "p.txt").returncode,
+            0,
+        )
+        tip = _run(["git", "rev-parse", "HEAD"], cwd=repo).stdout.strip()
+        subprocess.run(["git", "switch", "main"], cwd=repo, check=True, capture_output=True)
+        subprocess.run(["git", "merge", "--ff-only", "agent/antigravity/peer-task"], cwd=repo, check=True, capture_output=True)
+
+        # Different session tries to close while peer's unexpired lease (naming same branch) is on main worktree -> DEFER & preserve lease!
+        cls_other = self._ag(
+            repo, "close", "--branch", "agent/antigravity/peer-task", "--tip", tip, "--base", "main", "--session-id", "other-sess",
+        )
+        self.assertEqual(cls_other.returncode, 1, cls_other.stdout + cls_other.stderr)
+        data_other = json.loads(cls_other.stdout)
+        self.assertEqual(data_other["local_branch"]["reason"], "active_peer_lease")
+        self.assertFalse(data_other["lease_cleared"])
+        self.assertIsNotNone(lib.read_lease(repo))
+
+        # Original session succeeds and clears lease
+        cls_owner = self._ag(
+            repo, "close", "--branch", "agent/antigravity/peer-task", "--tip", tip, "--base", "main", "--session-id", "peer-sess",
+        )
+        self.assertEqual(cls_owner.returncode, 0, cls_owner.stdout + cls_owner.stderr)
+        self.assertIsNone(lib.read_lease(repo))
+
+    def test_nc6_e1_codex_review_edge_cases(self) -> None:
+        ru_body = "# Отчёт\n\nЭтот документ написан на русском языке для проверки краевых случаев.\n"
+
+        # 1. Dated stem with Latin title (`2026-12-07 — release-notes.md`) and uppercase (`FPF-review.md`) -> BLOCK
+        for bad_name in ("docs/2026-12-07 — release-notes.md", "docs/FPF-review.md", ".scripts/otchet.md"):
+            errs, _ = lib.check_filename_hygiene(bad_name, status="A", check_public=False, file_content=ru_body)
+            self.assertTrue(errs, msg=f"expected NC-6-E1 block for {bad_name}")
+
+        # 2. Leading dot preserved: `.github/` is exempt even with Russian body
+        errs_gh, _ = lib.check_filename_hygiene(
+            ".github/ISSUE_TEMPLATE/bug-report.md", status="A", check_public=False, file_content=ru_body,
+        )
+        self.assertEqual(errs_gh, [])
+
+        # 3. Private repo WITH remote and hooks.checkPublicPaths=false applies NC-6-E1 consistently in CLI & hook
+        repo = _init_repo(self.root, "private-with-remote")
+        subprocess.run(["git", "remote", "add", "origin", "https://example.com/private.git"], cwd=repo, check=True)
+        subprocess.run(["git", "config", "hooks.checkPublicPaths", "false"], cwd=repo, check=True)
+        self.assertTrue(lib.repo_is_private_for_nc6(repo, check_public_paths=True))
+        self.assertEqual(self._ag(repo, "start", "--slug", "edge", "--agent", "antigravity").returncode, 0)
+        (repo / "docs").mkdir()
+        f_rel = repo / "docs" / "2026-12-07 — release-notes.md"
+        f_rel.write_text(ru_body, encoding="utf-8")
+        subprocess.run(["git", "add", "--", "docs/2026-12-07 — release-notes.md"], cwd=repo, check=True)
+        self.assertEqual(self._ag(repo, "check-staged").returncode, 1)
+
+        # 4. Forward --allow-ascii-name to real installed pre-commit hook on `agent-git commit`
+        sample = next(
+            p / "governance" / "layer-4-hooks" / "git-hooks" / "pre-commit.sample"
+            for p in Path(__file__).resolve().parents
+            if (p / "governance" / "layer-4-hooks" / "git-hooks" / "pre-commit.sample").is_file()
+        )
+        hook = repo / ".git" / "hooks" / "pre-commit"
+        hook.write_bytes(sample.read_bytes())
+        hook.chmod(0o755)
+        c_ok = self._ag(
+            repo, "commit", "--allow-ascii-name", "-m", "docs: allow ascii attachment", "--agent", "antigravity",
+            env={"AGENT_GIT_BIN": str(AGENT_GIT)},
+        )
+        self.assertEqual(c_ok.returncode, 0, c_ok.stdout + c_ok.stderr)
+
+        # 5. Binary zone resolved via primary worktree even inside isolated worktree
+        pub_repo = _init_repo(self.root / "50-publication-output", "demo-pack")
+        iso_res = self._ag(pub_repo, "start", "--slug", "bin-zone", "--agent", "antigravity", "--isolated", "--session-id", "s-bin")
+        self.assertEqual(iso_res.returncode, 0, iso_res.stderr)
+        iso_wt = pub_repo.parent / "demo-pack-worktrees" / "bin-zone"
+        (iso_wt / "report.pdf").write_bytes(b"%PDF-1.4\n")
+        subprocess.run(["git", "add", "report.pdf"], cwd=iso_wt, check=True)
+        self.assertEqual(self._ag(iso_wt, "check-staged").returncode, 1)
+
+        # 6. P3: Skip blob read when Cyrillic title is already present or --allow-ascii-name is set
+        self.assertFalse(lib._nc6_needs_content_language_check(
+            "docs/2026-12-07 — Тестовый отчёт.md", status="A", check_public=False, allow_ascii_name=False,
+        ))
+        self.assertFalse(lib._nc6_needs_content_language_check(
+            "docs/release-notes.md", status="A", check_public=False, allow_ascii_name=True,
+        ))
+        self.assertTrue(lib._nc6_needs_content_language_check(
+            "docs/2026-12-07 — release-notes.md", status="A", check_public=False, allow_ascii_name=False,
+        ))
+
+        # 7. P2: GIT_INDEX_FILE preserved in check_staged_hygiene (path-limited temp index)
+        temp_idx = self.root / "temp.index"
+        env_idx = {**os.environ, "GIT_INDEX_FILE": str(temp_idx)}
+        subprocess.run(["git", "read-tree", "HEAD"], cwd=repo, env=env_idx, check=True)
+        bad_temp = repo / "docs" / "otchet-temp.md"
+        bad_temp.write_text(ru_body, encoding="utf-8")
+        subprocess.run(["git", "add", "--", "docs/otchet-temp.md"], cwd=repo, env=env_idx, check=True)
+        # Main index is clean, temp index has bad file -> check-staged with GIT_INDEX_FILE MUST block!
+        self.assertEqual(self._ag(repo, "check-staged").returncode, 0)
+        self.assertEqual(self._ag(repo, "check-staged", env={"GIT_INDEX_FILE": str(temp_idx)}).returncode, 1)
 
     def test_resolve_worktrees_container_pool_env_and_fallback(self) -> None:
         ws = self.root / "ws"
@@ -503,6 +763,25 @@ class AgentGitTests(unittest.TestCase):
             lib.resolve_worktrees_container(outside_repo, env={}),
             (self.root / "standalone" / "plain-repo-worktrees").resolve(),
         )
+
+    def test_nc6_e1_exempt_prefixes_and_reserved_exact_wp14(self) -> None:
+        ru_body = "Русский текст документа для проверки исключений префиксов и резервных имён."
+        for rel in (
+            "plugin/rules/editorial-voice.md",
+            "codex/rules-summary.md",
+            "guides/FIN.G02-usage-guide.md",
+            "manifests/workspace-notes.md",
+            "evals/routing-cases.md",
+            "TEMPLATES.md",
+            "ARCHITECTURE.md",
+            "DECISIONS.md",
+            "QUANTUM-SOURCE-NOTE.md",
+            "WEALTH-AND-UNCERTAINTY-SOURCE-NOTE.md",
+        ):
+            errs, _ = lib.check_filename_hygiene(
+                rel, status="A", check_public=False, file_content=ru_body
+            )
+            self.assertEqual(errs, [], f"Expected exempt/reserved path to pass NC-6-E1: {rel} -> {errs}")
 
 
 if __name__ == "__main__":
