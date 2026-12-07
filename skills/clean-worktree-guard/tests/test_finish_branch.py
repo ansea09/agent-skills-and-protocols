@@ -51,11 +51,11 @@ class CloseBranchTests(unittest.TestCase):
         return subprocess.check_output(["git", "-C", str(self.repo), *args], text=True,
                                        stderr=subprocess.PIPE, timeout=20).strip()
 
-    def finish(self, branch=TASK, tip=None, code=0, repo=None, verify_remote=False):
+    def finish(self, branch=TASK, tip=None, code=0, repo=None, local_only=False):
         cmd = [sys.executable, "-B", str(FINISH), "--repo", str(repo or self.repo), "--branch", branch,
                "--tip", tip or self.tip, "--base", "main"]
-        if verify_remote:
-            cmd.append("--verify-remote")
+        if local_only:
+            cmd.append("--local-only")
         run = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
         self.assertEqual(run.returncode, code, run.stdout + run.stderr)
         return json.loads(run.stdout)
@@ -123,18 +123,42 @@ class CloseBranchTests(unittest.TestCase):
     def test_stale_remote_tracking_ref_is_not_server_evidence(self):
         self.git("--git-dir=" + str(self.remote), "update-ref", "refs/heads/main", self.tip, self.base)
         self.assertEqual(self.git("rev-parse", "team/main"), self.base)
-        self.assertEqual(self.finish(code=1, verify_remote=True)["reason"], "live_server_base_changed")
+        self.assertEqual(self.finish(code=1)["reason"], "live_server_base_changed")
         self.assertEqual(self.git("rev-parse", REF), self.tip)
 
-    def test_local_close_succeeds_without_network_when_local_main_is_ahead(self):
+    def test_local_only_close_guards_clean_tree_canonical_base_and_basis(self):
         self.git("switch", "-c", "codex/local-ahead")
         self.git("commit", "--allow-empty", "-m", "Ahead work")
         ahead_tip = self.git("rev-parse", "HEAD")
         self.git("switch", "main")
         self.git("merge", "--no-ff", "codex/local-ahead", "-m", "Merge ahead")
-        # Break remote URL to prove ls-remote is not invoked when --delete-remote is omitted
+        # Break remote URL to prove ls-remote is not invoked with --local-only
         self.git("remote", "set-url", "team", str(self.root / "missing-remote.git"))
-        self.assertEqual(self.finish("codex/local-ahead", ahead_tip)["status"], "deleted")
+
+        # inspect-branches.py --local-only reports honest local-only basis
+        listing = subprocess.check_output([
+            sys.executable, "-B", str(INSPECT), "--repo", str(self.repo), "--base", "main", "--local-only",
+        ])
+        rep = json.loads(listing)
+        self.assertEqual(rep["status"], "checked")
+        cand = next(c for c in rep["candidates"] if c["branch"] == "codex/local-ahead")
+        self.assertEqual(cand["basis"], "tip_reachable_from_local_base_tip")
+
+        # Non-canonical base branch is rejected in --local-only mode
+        self.git("branch", "codex/fake-base")
+        bad_base = subprocess.check_output([
+            sys.executable, "-B", str(INSPECT), "--repo", str(self.repo), "--base", "codex/fake-base", "--local-only",
+        ])
+        self.assertEqual(json.loads(bad_base)["errors"], ["selected_local_base_not_canonical"])
+
+        # Dirty base worktree blocks --local-only deletion
+        dirty_file = self.repo / "dirty.tmp"
+        dirty_file.write_text("wip", encoding="utf-8")
+        self.assertEqual(self.finish("codex/local-ahead", ahead_tip, code=1, local_only=True)["reason"], "worktree_dirty")
+        dirty_file.unlink()
+
+        # Clean base worktree succeeds offline with --local-only
+        self.assertEqual(self.finish("codex/local-ahead", ahead_tip, local_only=True)["status"], "deleted")
 
     def test_squash_needs_review_even_when_the_files_match(self):
         branch = "codex/squashed"
@@ -223,7 +247,7 @@ class CloseBranchTests(unittest.TestCase):
             {"branch": "codex/missing-already", "tip": self.base},
         ]
         with patch.object(finisher, "git", counting_git):
-            report = finisher.finish_batch(self.repo, items, "main", verify_remote=True)
+            report = finisher.finish_batch(self.repo, items, "main")
 
         self.assertEqual(len(ls_remote_calls), 1)
         self.assertEqual(report["status"], "partial")

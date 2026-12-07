@@ -847,6 +847,23 @@ def _is_invisible_unicode_space(ch: str) -> bool:
     return ch in INVISIBLE_UNICODE_SPACES or unicodedata.category(ch) in ("Zs", "Zl", "Zp", "Cc")
 
 
+def _normalize_rel_path(rel_path: str) -> str:
+    norm = rel_path.replace("\\", "/")
+    while norm.startswith("./"):
+        norm = norm[2:]
+    return norm
+
+
+_TITLE_DATE_PREFIX_RE = re.compile(
+    r"^(?:\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])|ADR-\d{3,5})\s*(?:—|–|-|_)\s*",
+    re.IGNORECASE,
+)
+
+
+def _strip_title_prefix(stem: str) -> str:
+    return _TITLE_DATE_PREFIX_RE.sub("", stem).strip()
+
+
 def _is_nc6_e1_reserved_name(name: str) -> bool:
     if name in NC6_E1_RESERVED_EXACT:
         return True
@@ -858,7 +875,7 @@ def _is_nc6_e1_reserved_name(name: str) -> bool:
 
 
 def _is_nc6_e1_exempt_path(rel_path: str) -> bool:
-    norm = rel_path.replace("\\", "/").lstrip("./")
+    norm = _normalize_rel_path(rel_path)
     if norm.startswith(NC6_E1_EXEMPT_PREFIXES):
         return True
     if "/corpus/en/" in f"/{norm}":
@@ -881,19 +898,65 @@ def _cyrillic_alpha_ratio(text: str) -> float:
     return (cyr / alpha) if alpha > 0 else 0.0
 
 
+def primary_worktree_root(repo_root: Path | None) -> Path | None:
+    if repo_root is None:
+        return None
+    try:
+        wts = parse_worktrees(repo_root)
+        if wts and wts[0].get("path"):
+            return Path(os.path.realpath(wts[0]["path"]))
+    except (RuntimeError, OSError):
+        pass
+    return repo_root
+
+
+def repo_is_private_for_nc6(repo_root: str | Path, *, check_public_paths: bool = True) -> bool:
+    """Resolve NC-6-E1 private-repo applicability consistently between CLI and pre-commit hook."""
+    if not check_public_paths:
+        return True
+    root = repo_toplevel(repo_root)
+    hook_pub = run_git(root, "config", "--bool", "--get", "hooks.checkPublicPaths")
+    if hook_pub.returncode == 0:
+        val = hook_pub.stdout.strip().lower()
+        if val == "false":
+            return True
+        if val == "true":
+            return False
+    return repo_allows_host_paths(root)
+
+
 def _in_binary_cyrillic_zone(rel_path: str, repo_root: Path | None) -> bool:
-    norm = rel_path.replace("\\", "/").lstrip("./")
+    norm = _normalize_rel_path(rel_path)
     if norm.startswith(NC6_E1_BINARY_CYRILLIC_ZONES):
         return True
-    if repo_root is not None:
-        parts = repo_root.parts
-        if "50-publication-output" in parts or repo_root.name == "Блог":
+    logical_root = primary_worktree_root(repo_root)
+    if logical_root is not None:
+        parts = logical_root.parts
+        if "50-publication-output" in parts or logical_root.name == "Блог":
             return True
         if len(parts) >= 2 and parts[-2:] == ("docs", "private"):
             return True
         if len(parts) >= 3 and parts[-3:-1] == ("docs", "private"):
             return True
     return False
+
+
+def _nc6_needs_content_language_check(
+    rel_path: str,
+    *,
+    status: str,
+    check_public: bool,
+    allow_ascii_name: bool,
+) -> bool:
+    if status != "A" or check_public or allow_ascii_name:
+        return False
+    p = Path(rel_path)
+    if p.suffix.lower() not in (".md", ".html"):
+        return False
+    if _is_nc6_e1_exempt_path(rel_path) or _is_nc6_e1_reserved_name(p.name):
+        return False
+    meaningful = _strip_title_prefix(p.stem)
+    return not _has_cyrillic(meaningful)
 
 
 def check_filename_hygiene(
@@ -965,15 +1028,20 @@ def check_filename_hygiene(
 
         if not effective_allow_ascii:
             if ext in (".md", ".html"):
+                meaningful = _strip_title_prefix(p.stem)
                 is_translit = bool(NC6_E1_TRANSLIT_RE.search(p.stem))
-                is_latin_slug = bool(PURE_LATIN_SLUG_RE.match(p.stem))
+                has_cyr_title = _has_cyrillic(meaningful)
+                is_latin_title = (not has_cyr_title) and (
+                    bool(PURE_LATIN_SLUG_RE.match(p.stem))
+                    or bool(re.search(r"[A-Za-z]", meaningful))
+                )
                 if file_content is not None:
                     ratio = _cyrillic_alpha_ratio(file_content)
-                    if ratio >= 0.20 and (is_latin_slug or is_translit):
+                    if ratio >= 0.20 and (is_latin_title or is_translit):
                         errors.append(
                             f"NC-6-E1 filename language violation for `{rel_path}`: "
                             f"Russian document ({int(ratio * 100)}% Cyrillic) must use a Cyrillic title "
-                            f"(`YYYY-MM-DD — Название{p.suffix}`), not Latin kebab-case/translit "
+                            f"(`YYYY-MM-DD — Название{p.suffix}`), not Latin slug/translit "
                             f"(use --allow-ascii-name or {ALLOW_ASCII_NAME_ENV}=1 for intentional English attachments)"
                         )
                 elif is_translit:
@@ -983,7 +1051,8 @@ def check_filename_hygiene(
                         f"(use --allow-ascii-name or {ALLOW_ASCII_NAME_ENV}=1 for intentional English attachments)"
                     )
             elif ext in NC6_E1_BINARY_EXTENSIONS:
-                if _in_binary_cyrillic_zone(rel_path, repo_root) and not _has_cyrillic(p.stem):
+                meaningful = _strip_title_prefix(p.stem)
+                if _in_binary_cyrillic_zone(rel_path, repo_root) and not _has_cyrillic(meaningful):
                     errors.append(
                         f"NC-6-E1 filename language violation for binary document `{rel_path}`: "
                         f"require Cyrillic in the meaningful part of the filename "
@@ -1014,8 +1083,11 @@ def check_staged_hygiene(
     """Sandbox-safe staged-changes hygiene gate (no external tools required)."""
     root = repo_toplevel(repo)
     effective_public_check = check_public_paths and not repo_allows_host_paths(root)
+    nc6_check_public = not repo_is_private_for_nc6(root, check_public_paths=check_public_paths)
     effective_allow_ascii = allow_ascii_name or (os.environ.get(ALLOW_ASCII_NAME_ENV, "").strip() == "1")
-    res = run_git(root, "diff", "--cached", "--name-status", "-z")
+    index_env = {"GIT_INDEX_FILE": os.environ["GIT_INDEX_FILE"]} if os.environ.get("GIT_INDEX_FILE") else None
+
+    res = run_git(root, "diff", "--cached", "--name-status", "-z", env=index_env)
     if res.returncode != 0:
         return {
             "ok": False,
@@ -1051,21 +1123,25 @@ def check_staged_hygiene(
             continue
         if status.startswith(("A", "R")):
             file_content: str | None = None
-            if (
-                status == "A"
-                and not effective_public_check
-                and p.suffix.lower() in (".md", ".html")
-                and not _is_nc6_e1_exempt_path(rel_path)
-                and not _is_nc6_e1_reserved_name(p.name)
+            if _nc6_needs_content_language_check(
+                rel_path,
+                status=status,
+                check_public=nc6_check_public,
+                allow_ascii_name=effective_allow_ascii,
             ):
-                blob_nc6 = run_git(root, "show", f":{rel_path}")
+                blob_nc6 = run_git(root, "show", f":{rel_path}", env=index_env)
                 if blob_nc6.returncode == 0:
                     file_content = blob_nc6.stdout
+                else:
+                    errors.append(
+                        f"NC-6-E1 failed to read staged blob for `{rel_path}`: "
+                        f"{blob_nc6.stderr.strip() or 'git show failed'}"
+                    )
             fn_errors, fn_warnings = check_filename_hygiene(
                 rel_path,
                 repo_root=root,
                 status=status,
-                check_public=effective_public_check,
+                check_public=nc6_check_public,
                 file_content=file_content,
                 allow_ascii_name=effective_allow_ascii,
             )
@@ -1080,7 +1156,7 @@ def check_staged_hygiene(
             # Skip unit test files that may construct synthetic paths for negative tests
             if p.name.startswith("test_") or "/tests/" in f"/{rel_path}":
                 continue
-            blob = run_git(root, "show", f":{rel_path}")
+            blob = run_git(root, "show", f":{rel_path}", env=index_env)
             if blob.returncode == 0 and HOST_ABS_PATH_RE.search(blob.stdout):
                 errors.append(f"Local absolute host path detected in public file: {rel_path}")
 
@@ -1193,6 +1269,51 @@ def format_git_summary(
     }
 
 
+def verify_remote_base_and_ancestry(
+    repo: str | Path,
+    *,
+    tip: str,
+    base: dict[str, Any],
+    accept_squash: bool = False,
+) -> dict[str, Any]:
+    """Verify live remote base SHA via `git ls-remote` and confirm `tip` is incorporated into it."""
+    root = repo_toplevel(repo)
+    up = run_git(
+        root,
+        "for-each-ref",
+        "--format=%(upstream:remotename)%09%(upstream:remoteref)",
+        "--",
+        base["local_ref"],
+    )
+    fields = up.stdout.rstrip("\n").split("\t")
+    if up.returncode != 0 or len(fields) != 2 or not fields[0] or not fields[1].startswith("refs/heads/"):
+        return {"ok": False, "reason": "base_remote_identity_unavailable"}
+    remote_name, remote_ref = fields
+    ls = run_git(root, "ls-remote", "--exit-code", "--refs", "--", remote_name, remote_ref, timeout=20)
+    if ls.returncode != 0:
+        return {"ok": False, "reason": "live_server_base_unavailable"}
+    lines = [ln for ln in ls.stdout.splitlines() if ln.strip()]
+    if len(lines) != 1 or not lines[0].endswith(f"\t{remote_ref}"):
+        return {"ok": False, "reason": "live_server_base_unavailable"}
+    live_base_sha = lines[0].split("\t", 1)[0]
+    if live_base_sha != base["local_sha"]:
+        return {
+            "ok": False,
+            "reason": "live_server_base_changed",
+            "live_base_sha": live_base_sha,
+            "local_base_sha": base["local_sha"],
+        }
+    is_anc = run_git(root, "merge-base", "--is-ancestor", tip, live_base_sha).returncode == 0
+    if not is_anc:
+        if not accept_squash:
+            return {"ok": False, "reason": "remote_base_ancestry_not_confirmed"}
+        mt = check_in_memory_merge(root, live_base_sha, tip)
+        peq = check_patch_equivalence(root, live_base_sha, tip)
+        if not (mt.get("tree_equals_base") or peq):
+            return {"ok": False, "reason": "remote_base_squash_equivalence_not_confirmed"}
+    return {"ok": True, "remote": remote_name, "remote_ref": remote_ref, "live_base_sha": live_base_sha}
+
+
 def delete_local_branch_guarded(
     repo: str | Path,
     *,
@@ -1247,7 +1368,7 @@ def delete_local_branch_guarded(
     lease = read_lease(root)
     if lease and not force_lease:
         sess = session_hash or current_session_hash()
-        if classify_lease(lease, session_hash=sess) == "active_peer" and lease.get("branch") != branch:
+        if classify_lease(lease, session_hash=sess) == "active_peer":
             return {"status": "deferred", "reason": "active_peer_lease"}
 
     worktrees = parse_worktrees(root)
@@ -1257,15 +1378,9 @@ def delete_local_branch_guarded(
     # Network `git ls-remote` is required ONLY when remote verification/deletion is requested
     if verify_remote:
         if not base["local_only"]:
-            up = run_git(root, "for-each-ref", "--format=%(upstream:remotename)%09%(upstream:remoteref)", "--", base["local_ref"])
-            fields = up.stdout.rstrip("\n").split("\t")
-            if up.returncode != 0 or len(fields) != 2 or not fields[0] or not fields[1].startswith("refs/heads/"):
-                return {"status": "deferred", "reason": "base_remote_identity_unavailable"}
-            ls = run_git(root, "ls-remote", "--exit-code", "--refs", "--", fields[0], fields[1], timeout=20)
-            if ls.returncode != 0:
-                return {"status": "deferred", "reason": "live_server_base_unavailable"}
-            if ls.stdout.splitlines() != [f"{base['local_sha']}\t{fields[1]}"]:
-                return {"status": "deferred", "reason": "live_server_base_changed"}
+            rv = verify_remote_base_and_ancestry(root, tip=expected_tip, base=base, accept_squash=accept_squash)
+            if not rv["ok"]:
+                return {"status": "deferred", "reason": rv["reason"]}
         elif not allow_local_only and base["has_remotes"]:
             return {"status": "deferred", "reason": "base_has_no_remote_upstream"}
 

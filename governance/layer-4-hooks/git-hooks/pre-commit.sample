@@ -18,13 +18,33 @@ case "$public_paths" in
     ;;
 esac
 
-# Discover workspace-local 40-tools-runtime/harness/bin/agent-git portably
-# (readable in both Antigravity and Codex CLI sandboxes without $HOME/.gemini).
+# Preserve explicitly configured external public policy checker (veto-preserving,
+# without bypassing built-in agent-git check-staged).
+if [ "$check_public" = "1" ] && [ -n "${CLEAN_TREE_POLICY_CHECKER:-}" ] && [ -x "$CLEAN_TREE_POLICY_CHECKER" ]; then
+  "$CLEAN_TREE_POLICY_CHECKER" --mode staged --scope "$scope"
+fi
+
+# Discover workspace-local 40-tools-runtime/harness/bin/agent-git within owner-trusted
+# directories only (stops before shared system roots like /Users, /tmp, /private, /var).
+_path_uid() {
+  stat -f '%u' "$1" 2>/dev/null || stat -c '%u' "$1" 2>/dev/null || echo ""
+}
+
+my_uid="$(id -u)"
 runtime_agent_git=""
 search_dir="$repo_root"
-while [ -n "$search_dir" ] && [ "$search_dir" != "/" ]; do
-  if [ -r "$search_dir/40-tools-runtime/harness/bin/agent-git" ]; then
-    runtime_agent_git="$search_dir/40-tools-runtime/harness/bin/agent-git"
+while [ -n "$search_dir" ]; do
+  case "$search_dir" in
+    /|/Users|/home|/tmp|/private|/var|/opt|/usr)
+      break
+      ;;
+  esac
+  if [ "$(_path_uid "$search_dir")" != "$my_uid" ]; then
+    break
+  fi
+  cand_rt="$search_dir/40-tools-runtime/harness/bin/agent-git"
+  if [ -r "$cand_rt" ] && [ "$(_path_uid "$cand_rt")" = "$my_uid" ]; then
+    runtime_agent_git="$cand_rt"
     break
   fi
   parent_dir="$(dirname "$search_dir")"
@@ -32,21 +52,38 @@ while [ -n "$search_dir" ] && [ "$search_dir" != "/" ]; do
   search_dir="$parent_dir"
 done
 
-# Sandbox-safe built-in staged hygiene check (public and private repos)
+# Sandbox-safe built-in staged hygiene check (public and private repos):
+# 6 canonical candidates first, followed by vendored & .agents fallbacks.
 for candidate in \
   "${AGENT_GIT_BIN:-}" \
   "$runtime_agent_git" \
   "$repo_root/skills/clean-worktree-guard/scripts/agent-git" \
   "$HOME/.gemini/config/plugins/codex-settings/skills/clean-worktree-guard/scripts/agent-git" \
   "$HOME/.codex/skills/clean-worktree-guard/scripts/agent-git" \
-  "$HOME/.local/bin/agent-git"
+  "$HOME/.local/bin/agent-git" \
+  "$repo_root/scripts/agent-git" \
+  "$HOME/.agents/skills/clean-worktree-guard/scripts/agent-git"
 do
   if [ -n "$candidate" ] && [ -r "$candidate" ]; then
-    if [ "$check_public" = "0" ]; then
-      exec python3 -B "$candidate" check-staged --repo "$repo_root" --scope "$scope" --no-public-path-check
-    else
-      exec python3 -B "$candidate" check-staged --repo "$repo_root" --scope "$scope"
-    fi
+    first_line="$(head -n 1 "$candidate" 2>/dev/null || true)"
+    case "$first_line" in
+      *python*)
+        if [ "$check_public" = "0" ]; then
+          exec python3 -B "$candidate" check-staged --repo "$repo_root" --scope "$scope" --no-public-path-check
+        else
+          exec python3 -B "$candidate" check-staged --repo "$repo_root" --scope "$scope"
+        fi
+        ;;
+      *)
+        if [ -x "$candidate" ]; then
+          if [ "$check_public" = "0" ]; then
+            exec "$candidate" check-staged --repo "$repo_root" --scope "$scope" --no-public-path-check
+          else
+            exec "$candidate" check-staged --repo "$repo_root" --scope "$scope"
+          fi
+        fi
+        ;;
+    esac
   fi
 done
 if command -v agent-git >/dev/null 2>&1; then

@@ -160,6 +160,7 @@ _INSPECT_BRANCHES_BOOL_FLAGS: frozenset[str] = frozenset({
     "-h",
     "--help",
     "--guard-output",
+    "--local-only",
 })
 
 _INSPECT_BRANCHES_VALUE_FLAGS: frozenset[str] = frozenset({

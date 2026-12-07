@@ -184,6 +184,10 @@ def choose_base(git, refs, requested, configured, allow_local_only=False):
         has_remote = bool(remote and remote.startswith("refs/remotes/") and remote in refs)
         if not has_remote and not allow_local_only:
             return None, "selected_base_needs_existing_remote_upstream"
+        if allow_local_only:
+            local_short = local[len("refs/heads/"):] if local.startswith("refs/heads/") else local
+            if local_short not in PROTECTED:
+                return None, "selected_local_base_not_canonical"
         if not has_remote:
             remote = None
     else:
@@ -198,9 +202,12 @@ def choose_base(git, refs, requested, configured, allow_local_only=False):
             local, remote = pairs[0]
             source = "remote_head_upstream_pair"
         elif allow_local_only:
-            local = next((r for r in ("refs/heads/main", "refs/heads/master") if r in refs), None)
-            if not local:
+            canonical = [r for r in ("refs/heads/main", "refs/heads/master") if r in refs]
+            if len(canonical) == 0:
                 return None, "selected_local_base_missing"
+            if len(canonical) > 1:
+                return None, "ambiguous_canonical_local_base"
+            local = canonical[0]
             up = refs[local]["upstream"]
             remote = up if (up and up.startswith("refs/remotes/") and up in refs) else None
             source = "local_default_branch"
@@ -313,10 +320,15 @@ def inspect(args):
                 age = max(0, (now - datetime.fromisoformat(data["committed_at"])).days)
             except ValueError:
                 age = None
+            basis = (
+                "tip_reachable_from_local_base_tip"
+                if local_only
+                else "tip_reachable_from_both_recorded_base_tips"
+            )
             report["candidates"].append({
                 "branch": branch, "tip_sha": data["oid"],
                 "last_commit_at": data["committed_at"], "days_since_last_commit": age,
-                "upstream": upstream, "basis": "tip_reachable_from_both_recorded_base_tips",
+                "upstream": upstream, "basis": basis,
                 "suggested_command": "git branch -d -- " + shlex.quote(branch),
                 "requires": ["Confirm the task/PR is complete and no rollback or dependent work needs this branch.",
                              "At task closure, use the standing permission for that verified task branch. Other names need a separate instruction.",

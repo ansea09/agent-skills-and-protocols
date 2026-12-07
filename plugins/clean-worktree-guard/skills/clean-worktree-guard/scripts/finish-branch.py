@@ -11,6 +11,11 @@ import sys
 from uuid import uuid4
 
 HERE = Path(__file__).resolve()
+_SCRIPT_DIR = str(HERE.parent)
+if _SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPT_DIR)
+import agent_git_lib as ag_lib  # noqa: E402
+
 EXPECTATION = "CODEX_FINISH_BRANCH_EXPECTATION"
 OID_RE = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})")
 
@@ -68,6 +73,17 @@ def check_head_on_base(repo, base):
     else:
         hint = f"Switch a clean worktree to {base['local_ref']} and rerun finish-branch.py."
     raise Retain("head_not_on_base_branch", base_worktree=base_wt, hint=hint)
+
+
+def check_base_worktree_offline_guards(repo, session_id="", force_lease=False):
+    """Shared local preflight for offline closure: clean base worktree and no active peer lease."""
+    if not ag_lib.is_worktree_clean(repo):
+        raise Retain("worktree_dirty")
+    lease = ag_lib.read_lease(repo)
+    if lease and not force_lease:
+        sess = ag_lib.current_session_hash(session_id or None)
+        if ag_lib.classify_lease(lease, session_hash=sess) == "active_peer":
+            raise Retain("active_peer_lease")
 
 
 def run_inspector(repo, branches, base_name, verify_remote=False):
@@ -179,7 +195,7 @@ def _validate_branch_and_tip(repo, branch, tip):
         raise Retain("full_accepted_commit_required")
 
 
-def finish(repo, branch, tip, base_name, verify_remote=False):
+def finish(repo, branch, tip, base_name, verify_remote=True, session_id="", force_lease=False):
     _validate_branch_and_tip(repo, branch, tip)
     ref = "refs/heads/" + branch
     exists = git(repo, "show-ref", "--exists", ref).returncode
@@ -191,6 +207,8 @@ def finish(repo, branch, tip, base_name, verify_remote=False):
     check_head_on_base(repo, base)
     if verify_remote:
         check_server(repo, base)
+    else:
+        check_base_worktree_offline_guards(repo, session_id=session_id, force_lease=force_lease)
 
     options = _prepare_hook_options(repo)
     expected = dict(
@@ -216,7 +234,7 @@ def finish(repo, branch, tip, base_name, verify_remote=False):
     raise Retain("post_delete_state_unknown")
 
 
-def finish_batch(repo, items, base_name, verify_remote=False):
+def finish_batch(repo, items, base_name, verify_remote=True, session_id="", force_lease=False):
     if not isinstance(items, list) or not items:
         raise Retain("invalid_batch_items")
 
@@ -254,6 +272,8 @@ def finish_batch(repo, items, base_name, verify_remote=False):
             report = run_inspector(repo, [b for b, _ in present], base_name, verify_remote=verify_remote)
             base = report["base"]
             check_head_on_base(repo, base)
+            if not verify_remote:
+                check_base_worktree_offline_guards(repo, session_id=session_id, force_lease=force_lease)
         except Retain as exc:
             extra.update(exc.details)
             for branch, tip in present:
@@ -346,10 +366,16 @@ def main():
     parser.add_argument("--branch", help="The completed task's exact local codex/ branch")
     parser.add_argument("--tip", help="Full head OID accepted for this task")
     parser.add_argument("--batch-json", help="Path to JSON list of {branch, tip} objects, or '-' for stdin")
-    parser.add_argument("--base", required=True, help="Local branch tracking the published merge target")
-    parser.add_argument("--delete-remote", "--verify-remote", dest="verify_remote", action="store_true",
-                        help="Verify live remote server base via git ls-remote (required for remote deletion)")
+    parser.add_argument("--base", required=True, help="Local branch tracking the published merge target (or canonical main/master with --local-only)")
+    mode_group = parser.add_mutually_exclusive_group()
+    mode_group.add_argument("--verify-remote", action="store_true", default=True,
+                            help="Verify live remote server base via git ls-remote (default)")
+    mode_group.add_argument("--local-only", action="store_true",
+                            help="Offline local-only closure against canonical local base (checks clean base worktree & peer lease; skips git ls-remote)")
+    parser.add_argument("--session-id", default="", help="Optional session identifier for WorktreeLease ownership check in --local-only mode")
+    parser.add_argument("--force-lease", action="store_true", help="Override active peer WorktreeLease in --local-only mode")
     args = parser.parse_args()
+    verify_remote = not args.local_only
     if args.batch_json:
         if args.branch or args.tip:
             parser.error("--batch-json cannot be combined with --branch or --tip")
@@ -365,7 +391,14 @@ def main():
         try:
             raw_text = sys.stdin.read() if args.batch_json == "-" else Path(args.batch_json).read_text(encoding="utf-8")
             items = json.loads(raw_text)
-            payload = finish_batch(args.repo.resolve(), items, args.base, verify_remote=args.verify_remote)
+            payload = finish_batch(
+                args.repo.resolve(),
+                items,
+                args.base,
+                verify_remote=verify_remote,
+                session_id=args.session_id,
+                force_lease=args.force_lease,
+            )
         except (Retain, KeyError, ValueError, OSError, subprocess.TimeoutExpired) as exc:
             err_payload = dict(mode="batch", status="deferred", base=args.base, reason=str(exc))
             if isinstance(exc, Retain):
@@ -376,7 +409,15 @@ def main():
         return 0 if payload["status"] == "completed" else 1
 
     try:
-        status = finish(args.repo.resolve(), args.branch, args.tip, args.base, verify_remote=args.verify_remote)
+        status = finish(
+            args.repo.resolve(),
+            args.branch,
+            args.tip,
+            args.base,
+            verify_remote=verify_remote,
+            session_id=args.session_id,
+            force_lease=args.force_lease,
+        )
     except Retain as exc:
         err_payload = dict(status="deferred", branch=args.branch, accepted_tip=args.tip, reason=exc.reason)
         err_payload.update(exc.details)

@@ -284,7 +284,8 @@ def _cmd_commit(args: argparse.Namespace) -> int:
         if not already_has:
             cmd.extend(["--trailer", trailer])
 
-    res = lib.run_git(root, *cmd, timeout=30)
+    commit_env = {lib.ALLOW_ASCII_NAME_ENV: "1"} if args.allow_ascii_name else None
+    res = lib.run_git(root, *cmd, env=commit_env, timeout=30)
     if res.stdout:
         sys.stdout.write(res.stdout)
     if res.stderr:
@@ -381,7 +382,12 @@ def _cmd_close(args: argparse.Namespace) -> int:
         force_lease=args.force_lease,
     )
     main_lease = lib.read_lease(main_wt["path"])
-    if main_lease and main_lease.get("branch") == branch:
+    if (
+        main_lease
+        and del_res.get("status") in ("deleted", "already_absent")
+        and main_lease.get("branch") == branch
+        and (lib.classify_lease(main_lease, session_hash=sess_hash) != "active_peer" or args.force_lease)
+    ):
         lease_cleared = lib.clear_lease(main_wt["path"]) or lease_cleared
 
     result: dict[str, Any] = {
@@ -394,22 +400,43 @@ def _cmd_close(args: argparse.Namespace) -> int:
         "remote_branch": "not_requested",
     }
 
-    # 3. Optional remote deletion with SHA verification
+    # 3. Optional remote deletion with independent live-server base & SHA verification
+    remote_ok = True
     if args.delete_remote and del_res.get("status") in ("deleted", "already_absent") and base["has_remotes"]:
-        ls = lib.run_git(base_wt_path, "ls-remote", "--heads", "origin", f"refs/heads/{branch}", timeout=20)
-        if ls.returncode == 0 and not ls.stdout.strip():
-            result["remote_branch"] = "already_absent"
-        elif ls.returncode == 0 and ls.stdout.splitlines()[0].split("\t")[0] == tip:
-            push_del = lib.run_git(base_wt_path, "push", "origin", "--delete", branch, timeout=20)
-            result["remote_branch"] = "deleted" if push_del.returncode == 0 else f"failed: {push_del.stderr.strip()}"
+        if not lib.OID_RE.fullmatch(tip):
+            result["remote_branch"] = "deferred: full_accepted_commit_required"
+            remote_ok = False
         else:
-            result["remote_branch"] = "deferred_remote_sha_mismatch"
+            rv = lib.verify_remote_base_and_ancestry(
+                base_wt_path,
+                tip=tip,
+                base=base,
+                accept_squash=args.accept_squash,
+            )
+            if not rv["ok"]:
+                result["remote_branch"] = f"deferred: {rv['reason']}"
+                remote_ok = False
+            else:
+                remote_name = rv["remote"]
+                ls = lib.run_git(base_wt_path, "ls-remote", "--heads", remote_name, f"refs/heads/{branch}", timeout=20)
+                if ls.returncode == 0 and not ls.stdout.strip():
+                    result["remote_branch"] = "already_absent"
+                elif ls.returncode == 0 and ls.stdout.splitlines()[0].split("\t")[0] == tip:
+                    push_del = lib.run_git(base_wt_path, "push", remote_name, "--delete", branch, timeout=20)
+                    if push_del.returncode == 0:
+                        result["remote_branch"] = "deleted"
+                    else:
+                        result["remote_branch"] = f"failed: {push_del.stderr.strip()}"
+                        remote_ok = False
+                else:
+                    result["remote_branch"] = "deferred_remote_sha_mismatch"
+                    remote_ok = False
 
     if args.check_prs:
         result["summary"] = lib.format_git_summary(base_wt_path, check_remote=False, check_prs=True)
 
     print(json.dumps(result, ensure_ascii=False, indent=2))
-    return 0 if del_res.get("status") in ("deleted", "already_absent") else 1
+    return 0 if (del_res.get("status") in ("deleted", "already_absent") and remote_ok) else 1
 
 
 def _cmd_status(args: argparse.Namespace) -> int:

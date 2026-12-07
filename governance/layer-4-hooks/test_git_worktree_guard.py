@@ -417,6 +417,11 @@ class PreCommitSampleTests(unittest.TestCase):
         self.assertEqual(res_pub.returncode, 1)
         self.assertIn("Local absolute host path", res_pub.stderr)
 
+        # 1b. Explicitly configured CLEAN_TREE_POLICY_CHECKER runs and its veto (exit 99) is preserved
+        env_ext = {**os.environ, "CLEAN_TREE_POLICY_CHECKER": str(fake_checker)}
+        res_ext = subprocess.run([str(hook)], cwd=repo, env=env_ext, capture_output=True, text=True, check=False)
+        self.assertEqual(res_ext.returncode, 99)
+
         # 2. Private mode (hooks.checkPublicPaths=false) skips external checker and allows host path
         subprocess.run(["git", "config", "--local", "hooks.checkPublicPaths", "false"], cwd=repo, check=True)
         env_with_ext = {**os.environ, "CLEAN_TREE_POLICY_CHECKER": str(fake_checker)}
@@ -448,6 +453,7 @@ class BranchDeleteReadonlyAndStopReminderTests(unittest.TestCase):
         self.assertTrue(g.is_readonly_agent_git_tokens(["agent-git", "doctor", "--repo=/tmp/r", "--json"]))
         self.assertTrue(g.is_readonly_agent_git_tokens(["agent-git", "--help"]))
         self.assertTrue(g.is_readonly_agent_git_tokens(["python3", "-B", "/path/inspect-branches.py"]))
+        self.assertTrue(g.is_readonly_agent_git_tokens(["python3", "-B", "/path/inspect-branches.py", "--repo", ".", "--base", "main", "--local-only"]))
         self.assertFalse(g.is_readonly_agent_git_tokens(["agent-git", "doctor", "--apply-recommended-git-config"]))
         self.assertFalse(g.is_readonly_agent_git_tokens(["agent-git", "doctor", "--json", "--apply-recommended-git-config"]))
         self.assertFalse(g.is_readonly_agent_git_tokens(["agent-git", "status", "--unknown-flag"]))
