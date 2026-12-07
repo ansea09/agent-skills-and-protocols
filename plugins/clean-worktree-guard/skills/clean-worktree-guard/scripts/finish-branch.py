@@ -10,6 +10,9 @@ import subprocess
 import sys
 from uuid import uuid4
 
+sys.dont_write_bytecode = True
+os.environ.setdefault("PYTHONDONTWRITEBYTECODE", "1")
+
 HERE = Path(__file__).resolve()
 _SCRIPT_DIR = str(HERE.parent)
 if _SCRIPT_DIR not in sys.path:
