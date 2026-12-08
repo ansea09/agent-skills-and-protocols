@@ -769,6 +769,7 @@ class AgentGitTests(unittest.TestCase):
         for rel in (
             "plugin/rules/editorial-voice.md",
             "codex/rules-summary.md",
+            "dsh/AGENTS.md",
             "guides/FIN.G02-usage-guide.md",
             "manifests/workspace-notes.md",
             "evals/routing-cases.md",
@@ -783,35 +784,40 @@ class AgentGitTests(unittest.TestCase):
             )
             self.assertEqual(errs, [], f"Expected exempt/reserved path to pass NC-6-E1: {rel} -> {errs}")
 
-    def test_claude_active_runtime_constants_and_active_commit(self) -> None:
-        self.assertEqual(lib.ACTIVE_LOCAL_RUNTIMES, frozenset({"antigravity", "codex", "claude"}))
-        self.assertEqual(lib.LEGACY_COMPAT_RUNTIMES, frozenset())
+    def test_deepseek_active_runtime_and_claude_legacy_compat(self) -> None:
+        self.assertEqual(lib.ACTIVE_LOCAL_RUNTIMES, frozenset({"antigravity", "codex", "deepseek"}))
+        self.assertEqual(lib.LEGACY_COMPAT_RUNTIMES, frozenset({"claude"}))
+        self.assertEqual(lib.RUNTIME_TRAILERS["deepseek"], "Co-Authored-By: DeepSeek <noreply@deepseek.com>")
         self.assertEqual(lib.RUNTIME_TRAILERS["claude"], "Co-Authored-By: Claude <noreply@anthropic.com>")
 
-        clean_env = {
+        dsh_env = {
             "AGENT_GIT_RUNTIME": "",
             "ANTIGRAVITY_AGENT": "",
             "ANTIGRAVITY_CONVERSATION_ID": "",
             "CODEX_THREAD_ID": "",
             "CODEX_SANDBOX": "",
-            "CLAUDECODE": "1",
-            "CLAUDE_CODE_SESSION": "sess-claude-wp19",
+            "CLAUDECODE": "",
+            "CLAUDE_CODE_SESSION": "",
+            "DSH_SHELL": "1",
+            "DSH_SESSION_ID": "session-dsh-wp20",
         }
-        with patch.dict(os.environ, clean_env, clear=False):
-            self.assertEqual(lib.detect_runtime(), "claude")
+        with patch.dict(os.environ, dsh_env, clear=False):
+            self.assertEqual(lib.detect_runtime(), "deepseek")
+            self.assertEqual(lib.detect_runtime("dsh"), "deepseek")
+            self.assertEqual(lib.current_session_hash(), lib.sha256_text("session-dsh-wp20")[:16])
 
-        repo = _init_repo(self.root, "claude-active-repo")
-        res = self._ag(repo, "start", "--slug", "claude-active", env=clean_env)
+        repo = _init_repo(self.root, "deepseek-active-repo")
+        res = self._ag(repo, "start", "--slug", "deepseek-active", env=dsh_env)
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertIn("START_WORK_STATUS=ready", res.stdout)
-        self.assertIn("START_WORK_BRANCH=agent/claude/claude-active", res.stdout)
-        self.assertIn("START_WORK_RUNTIME=claude", res.stdout)
+        self.assertIn("START_WORK_BRANCH=agent/deepseek/deepseek-active", res.stdout)
+        self.assertIn("START_WORK_RUNTIME=deepseek", res.stdout)
 
-        (repo / "active.txt").write_text("hello from claude\n", encoding="utf-8")
-        c_res = self._ag(repo, "commit", "-m", "feat: active claude commit", "--", "active.txt", env=clean_env)
+        (repo / "active.txt").write_text("hello from deepseek harness\n", encoding="utf-8")
+        c_res = self._ag(repo, "commit", "-m", "feat: active deepseek commit", "--", "active.txt", env=dsh_env)
         self.assertEqual(c_res.returncode, 0, c_res.stderr)
         log = _run(["git", "log", "-1", "--pretty=%B"], cwd=repo).stdout
-        self.assertIn("Co-Authored-By: Claude <noreply@anthropic.com>", log)
+        self.assertIn("Co-Authored-By: DeepSeek <noreply@deepseek.com>", log)
 
 
 if __name__ == "__main__":

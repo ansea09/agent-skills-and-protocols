@@ -23,14 +23,16 @@ from typing import Optional
 
 ANTIGRAVITY_TRAILER = "Co-Authored-By: Antigravity <noreply@google.com>"
 CODEX_TRAILER = "Co-Authored-By: Codex <noreply@openai.com>"
+DEEPSEEK_TRAILER = "Co-Authored-By: DeepSeek <noreply@deepseek.com>"
 CLAUDE_TRAILER = "Co-Authored-By: Claude <noreply@anthropic.com>"
-ACTIVE_AGENT_TRAILERS: tuple[str, ...] = (ANTIGRAVITY_TRAILER, CODEX_TRAILER, CLAUDE_TRAILER)
-LEGACY_COMPAT_TRAILERS: tuple[str, ...] = ()
+ACTIVE_AGENT_TRAILERS: tuple[str, ...] = (ANTIGRAVITY_TRAILER, CODEX_TRAILER, DEEPSEEK_TRAILER)
+LEGACY_COMPAT_TRAILERS: tuple[str, ...] = (CLAUDE_TRAILER,)
 KNOWN_AGENT_TRAILERS: tuple[str, ...] = ACTIVE_AGENT_TRAILERS + LEGACY_COMPAT_TRAILERS
 
 _TRAILER_BODY_PATTERN = (
     r"co-authored-by:\s*"
-    r"(?:antigravity\s*<noreply@google\.com>|codex\s*<noreply@openai\.com>|claude\s*<noreply@anthropic\.com>)"
+    r"(?:antigravity\s*<noreply@google\.com>|codex\s*<noreply@openai\.com>|"
+    r"deepseek\s*<noreply@deepseek\.com>|claude\s*<noreply@anthropic\.com>)"
 )
 AGENT_TRAILER_LINE_RE = re.compile(
     r"(?im)^\s*" + _TRAILER_BODY_PATTERN + r"\s*$"

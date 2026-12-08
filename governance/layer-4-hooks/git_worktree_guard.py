@@ -58,14 +58,11 @@ from portable_guard_common import (  # noqa: E402
     split_shell_segments as _split_shell_segments,
 )
 
-DEFAULT_ANTIGRAVITY_TRAILER = "Co-Authored-By: Antigravity <noreply@google.com>"
-DEFAULT_CODEX_TRAILER = "Co-Authored-By: Codex <noreply@openai.com>"
-DEFAULT_CLAUDE_TRAILER = "Co-Authored-By: Claude <noreply@anthropic.com>"
-DEFAULT_ALLOWED_TRAILERS: tuple[str, ...] = (
-    DEFAULT_ANTIGRAVITY_TRAILER,
-    DEFAULT_CODEX_TRAILER,
-    DEFAULT_CLAUDE_TRAILER,
-)
+DEFAULT_ANTIGRAVITY_TRAILER = _gc.ANTIGRAVITY_TRAILER
+DEFAULT_CODEX_TRAILER = _gc.CODEX_TRAILER
+DEFAULT_DEEPSEEK_TRAILER = _gc.DEEPSEEK_TRAILER
+DEFAULT_CLAUDE_TRAILER = _gc.CLAUDE_TRAILER
+DEFAULT_ALLOWED_TRAILERS: tuple[str, ...] = _gc.KNOWN_AGENT_TRAILERS
 
 PROTECTED_BRANCHES = frozenset({"main", "master", "trunk", "release", "production"})
 ANTIGRAVITY_MUTATING_TOOLS = frozenset({

@@ -109,11 +109,21 @@ class AntigravityModeTests(unittest.TestCase):
         })
         self.assertEqual(res_ok["decision"], "allow")
 
-        # Peer agent trailers (Codex, Claude) are accepted on active commits without [no-trailer]; unknown trailer stays blocked
+        # Peer agent trailers (Codex, DeepSeek, legacy Claude) are accepted without [no-trailer]; unknown trailer stays blocked
         res_peer = self._pre("run_command", {
             "CommandLine": 'git commit --trailer "Co-Authored-By: Codex <noreply@openai.com>" -m "chore: save codex"'
         })
         self.assertEqual(res_peer["decision"], "allow")
+
+        res_deepseek = self._pre("run_command", {
+            "CommandLine": 'git commit --trailer "Co-Authored-By: DeepSeek <noreply@deepseek.com>" -m "chore: save deepseek"'
+        })
+        self.assertEqual(res_deepseek["decision"], "allow")
+
+        res_deepseek_inline = self._pre("run_command", {
+            "CommandLine": 'git commit -m "chore: save deepseek\n\nCo-Authored-By: DeepSeek <noreply@deepseek.com>"'
+        })
+        self.assertEqual(res_deepseek_inline["decision"], "allow")
 
         res_claude = self._pre("run_command", {
             "CommandLine": 'git commit --trailer "Co-Authored-By: Claude <noreply@anthropic.com>" -m "chore: save claude"'
@@ -127,10 +137,12 @@ class AntigravityModeTests(unittest.TestCase):
 
         self.assertEqual(
             pgc.ACTIVE_AGENT_TRAILERS,
-            (pgc.ANTIGRAVITY_TRAILER, pgc.CODEX_TRAILER, pgc.CLAUDE_TRAILER),
+            (pgc.ANTIGRAVITY_TRAILER, pgc.CODEX_TRAILER, pgc.DEEPSEEK_TRAILER),
         )
-        self.assertEqual(pgc.LEGACY_COMPAT_TRAILERS, ())
+        self.assertEqual(pgc.LEGACY_COMPAT_TRAILERS, (pgc.CLAUDE_TRAILER,))
+        self.assertIn(pgc.DEEPSEEK_TRAILER, pgc.KNOWN_AGENT_TRAILERS)
         self.assertIn(pgc.CLAUDE_TRAILER, pgc.KNOWN_AGENT_TRAILERS)
+        self.assertTrue(pgc.has_valid_agent_trailer(pgc.DEEPSEEK_TRAILER))
         self.assertTrue(pgc.has_valid_agent_trailer(pgc.CLAUDE_TRAILER))
 
         res_unknown = self._pre("run_command", {

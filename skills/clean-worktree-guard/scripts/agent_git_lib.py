@@ -33,13 +33,15 @@ PROTECTED_BRANCHES = frozenset({
     "staging",
 })
 
-ACTIVE_LOCAL_RUNTIMES = frozenset({"antigravity", "codex", "claude"})
-LEGACY_COMPAT_RUNTIMES = frozenset()
+ACTIVE_LOCAL_RUNTIMES = frozenset({"antigravity", "codex", "deepseek"})
+LEGACY_COMPAT_RUNTIMES = frozenset({"claude"})
 
 RUNTIME_TRAILERS: dict[str, str] = {
     "antigravity": "Co-Authored-By: Antigravity <noreply@google.com>",
     "codex": "Co-Authored-By: Codex <noreply@openai.com>",
-    "claude": "Co-Authored-By: Claude <noreply@anthropic.com>",
+    "deepseek": "Co-Authored-By: DeepSeek <noreply@deepseek.com>",
+    "dsh": "Co-Authored-By: DeepSeek <noreply@deepseek.com>",
+    "claude": "Co-Authored-By: Claude <noreply@anthropic.com>",  # legacy_compat
 }
 
 FACETED_BRANCH_RE = re.compile(r"^agent/([a-z0-9][a-z0-9._-]*)/(.+)$")
@@ -87,6 +89,7 @@ NC6_E1_EXEMPT_PREFIXES: tuple[str, ...] = (
     ".github/",
     "plugin/",
     "codex/",
+    "dsh/",
     "guides/",
     "manifests/",
     "evals/",
@@ -221,12 +224,20 @@ def sanitize_slug(raw: str) -> str:
 
 def detect_runtime(explicit: str | None = None) -> str:
     if explicit and explicit.strip():
-        return sanitize_slug(explicit) or "codex"
+        rt = sanitize_slug(explicit) or "codex"
+        return "deepseek" if rt == "dsh" else rt
     env_rt = os.environ.get("AGENT_GIT_RUNTIME", "").strip()
     if env_rt:
-        return sanitize_slug(env_rt) or "codex"
+        rt = sanitize_slug(env_rt) or "codex"
+        return "deepseek" if rt == "dsh" else rt
     if os.environ.get("ANTIGRAVITY_AGENT") or os.environ.get("ANTIGRAVITY_CONVERSATION_ID"):
         return "antigravity"
+    if (
+        os.environ.get("DSH_SESSION_ID")
+        or os.environ.get("DSH_SHELL")
+        or os.environ.get("DEEPSEEK_HARNESS_SESSION")
+    ):
+        return "deepseek"
     if os.environ.get("CLAUDECODE") or os.environ.get("CLAUDE_CODE_SESSION"):
         return "claude"
     if os.environ.get("CODEX_THREAD_ID") or os.environ.get("CODEX_SANDBOX"):
@@ -240,6 +251,8 @@ def current_session_hash(explicit_session: str | None = None) -> str:
         or os.environ.get("AGENT_GIT_SESSION_ID")
         or os.environ.get("ANTIGRAVITY_CONVERSATION_ID")
         or os.environ.get("CODEX_THREAD_ID")
+        or os.environ.get("DSH_SESSION_ID")
+        or os.environ.get("DEEPSEEK_HARNESS_SESSION")
         or os.environ.get("CLAUDE_CODE_SESSION")
         or f"ppid:{os.getppid()}"
     )
