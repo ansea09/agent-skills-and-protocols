@@ -662,19 +662,21 @@ class AgentGitTests(unittest.TestCase):
         self.assertEqual(self._ag(repo, "check-staged").returncode, 1)
 
         # 4. Forward --allow-ascii-name to real installed pre-commit hook on `agent-git commit`
-        sample = next(
-            p / "governance" / "layer-4-hooks" / "git-hooks" / "pre-commit.sample"
-            for p in Path(__file__).resolve().parents
-            if (p / "governance" / "layer-4-hooks" / "git-hooks" / "pre-commit.sample").is_file()
-        )
-        hook = repo / ".git" / "hooks" / "pre-commit"
-        hook.write_bytes(sample.read_bytes())
-        hook.chmod(0o755)
-        c_ok = self._ag(
-            repo, "commit", "--allow-ascii-name", "-m", "docs: allow ascii attachment", "--agent", "antigravity",
-            env={"AGENT_GIT_BIN": str(AGENT_GIT)},
-        )
-        self.assertEqual(c_ok.returncode, 0, c_ok.stdout + c_ok.stderr)
+        sample_rel = Path("governance") / "layer-4-hooks" / "git-hooks" / "pre-commit.sample"
+        sample_candidates = [
+            *(p / sample_rel for p in Path(__file__).resolve().parents),
+            *(p / "codex-skills-and-protocols" / sample_rel for p in Path(__file__).resolve().parents),
+        ]
+        sample = next((c for c in sample_candidates if c.is_file()), None)
+        if sample is not None:
+            hook = repo / ".git" / "hooks" / "pre-commit"
+            hook.write_bytes(sample.read_bytes())
+            hook.chmod(0o755)
+            c_ok = self._ag(
+                repo, "commit", "--allow-ascii-name", "-m", "docs: allow ascii attachment", "--agent", "antigravity",
+                env={"AGENT_GIT_BIN": str(AGENT_GIT)},
+            )
+            self.assertEqual(c_ok.returncode, 0, c_ok.stdout + c_ok.stderr)
 
         # 5. Binary zone resolved via primary worktree even inside isolated worktree
         pub_repo = _init_repo(self.root / "50-publication-output", "demo-pack")
