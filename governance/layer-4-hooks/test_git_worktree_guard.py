@@ -15,6 +15,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import git_worktree_guard as g
+import portable_guard_common as pgc
 
 
 def _init_repo(root: Path, name: str, branch: str = "main") -> Path:
@@ -108,11 +109,29 @@ class AntigravityModeTests(unittest.TestCase):
         })
         self.assertEqual(res_ok["decision"], "allow")
 
-        # Peer agent trailer (Codex) is accepted without [no-trailer]; unknown trailer stays blocked
+        # Peer agent trailers (Codex, Claude) are accepted on active commits without [no-trailer]; unknown trailer stays blocked
         res_peer = self._pre("run_command", {
             "CommandLine": 'git commit --trailer "Co-Authored-By: Codex <noreply@openai.com>" -m "chore: save codex"'
         })
         self.assertEqual(res_peer["decision"], "allow")
+
+        res_claude = self._pre("run_command", {
+            "CommandLine": 'git commit --trailer "Co-Authored-By: Claude <noreply@anthropic.com>" -m "chore: save claude"'
+        })
+        self.assertEqual(res_claude["decision"], "allow")
+
+        res_claude_inline = self._pre("run_command", {
+            "CommandLine": 'git commit -m "chore: save claude\n\nCo-Authored-By: Claude <noreply@anthropic.com>"'
+        })
+        self.assertEqual(res_claude_inline["decision"], "allow")
+
+        self.assertEqual(
+            pgc.ACTIVE_AGENT_TRAILERS,
+            (pgc.ANTIGRAVITY_TRAILER, pgc.CODEX_TRAILER, pgc.CLAUDE_TRAILER),
+        )
+        self.assertEqual(pgc.LEGACY_COMPAT_TRAILERS, ())
+        self.assertIn(pgc.CLAUDE_TRAILER, pgc.KNOWN_AGENT_TRAILERS)
+        self.assertTrue(pgc.has_valid_agent_trailer(pgc.CLAUDE_TRAILER))
 
         res_unknown = self._pre("run_command", {
             "CommandLine": 'git commit --trailer "Co-Authored-By: Other <o@example.com>" -m "chore: x"'
@@ -347,12 +366,20 @@ class CodexModeTests(unittest.TestCase):
             ),
             {},
         )
-        # Peer agent trailer (Antigravity) is accepted without [no-trailer]
+        # Peer agent trailers (Antigravity, Claude) are accepted on active commits without [no-trailer]
         self.assertEqual(
             self._send(
                 "PreToolUse",
                 tool_name="Bash",
                 tool_input={"command": "git commit --trailer 'Co-Authored-By: Antigravity <noreply@google.com>' -m 'save'"},
+            ),
+            {},
+        )
+        self.assertEqual(
+            self._send(
+                "PreToolUse",
+                tool_name="Bash",
+                tool_input={"command": "git commit --trailer 'Co-Authored-By: Claude <noreply@anthropic.com>' -m 'save claude'"},
             ),
             {},
         )

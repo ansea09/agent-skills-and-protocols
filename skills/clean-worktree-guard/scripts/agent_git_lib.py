@@ -33,13 +33,13 @@ PROTECTED_BRANCHES = frozenset({
     "staging",
 })
 
-ACTIVE_LOCAL_RUNTIMES = frozenset({"antigravity", "codex"})
-LEGACY_COMPAT_RUNTIMES = frozenset({"claude"})  # legacy_compat: historical trailer/branch support only
+ACTIVE_LOCAL_RUNTIMES = frozenset({"antigravity", "codex", "claude"})
+LEGACY_COMPAT_RUNTIMES = frozenset()
 
 RUNTIME_TRAILERS: dict[str, str] = {
     "antigravity": "Co-Authored-By: Antigravity <noreply@google.com>",
     "codex": "Co-Authored-By: Codex <noreply@openai.com>",
-    "claude": "Co-Authored-By: Claude <noreply@anthropic.com>",  # legacy_compat
+    "claude": "Co-Authored-By: Claude <noreply@anthropic.com>",
 }
 
 FACETED_BRANCH_RE = re.compile(r"^agent/([a-z0-9][a-z0-9._-]*)/(.+)$")

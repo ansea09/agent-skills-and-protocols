@@ -23,10 +23,9 @@ from typing import Optional
 
 ANTIGRAVITY_TRAILER = "Co-Authored-By: Antigravity <noreply@google.com>"
 CODEX_TRAILER = "Co-Authored-By: Codex <noreply@openai.com>"
-# legacy_compat: retained only for recognizing historical Claude trailers on `git commit --amend`.
 CLAUDE_TRAILER = "Co-Authored-By: Claude <noreply@anthropic.com>"
-ACTIVE_AGENT_TRAILERS: tuple[str, ...] = (ANTIGRAVITY_TRAILER, CODEX_TRAILER)
-LEGACY_COMPAT_TRAILERS: tuple[str, ...] = (CLAUDE_TRAILER,)
+ACTIVE_AGENT_TRAILERS: tuple[str, ...] = (ANTIGRAVITY_TRAILER, CODEX_TRAILER, CLAUDE_TRAILER)
+LEGACY_COMPAT_TRAILERS: tuple[str, ...] = ()
 KNOWN_AGENT_TRAILERS: tuple[str, ...] = ACTIVE_AGENT_TRAILERS + LEGACY_COMPAT_TRAILERS
 
 _TRAILER_BODY_PATTERN = (

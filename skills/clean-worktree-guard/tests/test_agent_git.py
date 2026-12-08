@@ -783,6 +783,36 @@ class AgentGitTests(unittest.TestCase):
             )
             self.assertEqual(errs, [], f"Expected exempt/reserved path to pass NC-6-E1: {rel} -> {errs}")
 
+    def test_claude_active_runtime_constants_and_active_commit(self) -> None:
+        self.assertEqual(lib.ACTIVE_LOCAL_RUNTIMES, frozenset({"antigravity", "codex", "claude"}))
+        self.assertEqual(lib.LEGACY_COMPAT_RUNTIMES, frozenset())
+        self.assertEqual(lib.RUNTIME_TRAILERS["claude"], "Co-Authored-By: Claude <noreply@anthropic.com>")
+
+        clean_env = {
+            "AGENT_GIT_RUNTIME": "",
+            "ANTIGRAVITY_AGENT": "",
+            "ANTIGRAVITY_CONVERSATION_ID": "",
+            "CODEX_THREAD_ID": "",
+            "CODEX_SANDBOX": "",
+            "CLAUDECODE": "1",
+            "CLAUDE_CODE_SESSION": "sess-claude-wp19",
+        }
+        with patch.dict(os.environ, clean_env, clear=False):
+            self.assertEqual(lib.detect_runtime(), "claude")
+
+        repo = _init_repo(self.root, "claude-active-repo")
+        res = self._ag(repo, "start", "--slug", "claude-active", env=clean_env)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("START_WORK_STATUS=ready", res.stdout)
+        self.assertIn("START_WORK_BRANCH=agent/claude/claude-active", res.stdout)
+        self.assertIn("START_WORK_RUNTIME=claude", res.stdout)
+
+        (repo / "active.txt").write_text("hello from claude\n", encoding="utf-8")
+        c_res = self._ag(repo, "commit", "-m", "feat: active claude commit", "--", "active.txt", env=clean_env)
+        self.assertEqual(c_res.returncode, 0, c_res.stderr)
+        log = _run(["git", "log", "-1", "--pretty=%B"], cwd=repo).stdout
+        self.assertIn("Co-Authored-By: Claude <noreply@anthropic.com>", log)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
