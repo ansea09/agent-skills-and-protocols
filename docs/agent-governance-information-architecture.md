@@ -1,10 +1,10 @@
 # Информационная архитектура управления ИИ-агентами (`X × Y × Z`): Эпистемы, Исполняемые гейты и Когерентность
 
-Версия: `2.0` от `2026-12-06`  
+Версия: `2.1` от `2026-12-08`  
 Статус: действующая каноническая архитектура (`X1`)  
 Связанные документы:
 - [Skill Artifact Model](skill-artifact-model.md) — модель поставки и хранения навыков (`staged source → plugin → installed copy → runtime → state`).
-- [Политика управления Git-ветками и worktree (v2.3)](policies/git-branch-and-worktree-policy.md) — эталонный сквозной регламент в стратах `X1 / X2 / X4 / Y2–Y5`.
+- [Политика управления Git-ветками и worktree (v2.4)](policies/git-branch-and-worktree-policy.md) — эталонный сквозной регламент в стратах `X1 / X2 / X4 / Y2–Y5`.
 - [Публичный пакет артефактов (`governance/`)](../governance/README.md) — переносимые шаблоны `X2`, навык `X4` (`clean-worktree-guard`) и детерминированные хуки `Y2–Y5` (`portable_guard_common.py`, `git_worktree_guard.py`, `pre-commit`/`pre-push`).
 - [ADR 0007: Классификация запросов и страховочный контур допуска FPF](adr/0007-fpf-request-classification-and-admission-guard.md).
 
@@ -22,7 +22,7 @@
 ### Граница поставки: что входит в этот публичный репозиторий, а что остаётся в локальном оверлее
 
 Этот публичный репозиторий публикует **переносимые строительные блоки** без привязки к конкретной машине или частным доменным проектам:
-- **`X1` (канонические политики):** [`docs/policies/git-branch-and-worktree-policy.md`](policies/git-branch-and-worktree-policy.md) (`v2.3`), этот документ (`IA v2.0`) и FPF-протоколы в [`protocols/`](../protocols/README.md);
+- **`X1` (канонические политики):** [`docs/policies/git-branch-and-worktree-policy.md`](policies/git-branch-and-worktree-policy.md) (`v2.4`), этот документ (`IA v2.1`) и FPF-протоколы в [`protocols/`](../protocols/README.md);
 - **шаблоны `X2` (всегда включённые правила):** [`governance/layer-2-rules/`](../governance/layer-2-rules/);
 - **`X4` (переносимые навыки и плагины):** [`skills/`](../skills/) и [`plugins/`](../plugins/) (`fpf-work-guide`, `doc-to-md`, `speech-to-md`, `clean-worktree-guard`), а также адаптеры [`claude-code/`](../claude-code/);
 - **`Y4` (CLI-фасад):** `agent-git`, `start-work.sh`, `inspect-branches.py`, `finish-branch.py` внутри `clean-worktree-guard`;
@@ -106,13 +106,14 @@ flowchart LR
 
 ### 4.1. Разведение ролей и префиксов
 
-| # | Устаревшее или неоднозначное имя | Каноническая роль (`NameCard`) | Точное значение и граница | Каноническое имя в `v2.0` | Статус совместимости |
+| # | Устаревшее или неоднозначное имя | Каноническая роль (`NameCard`) | Точное значение и граница | Каноническое имя в `v2.1` | Статус совместимости |
 | --- | --- | --- | --- | --- | --- |
 | 1 | `codex` (рантайм) | `RuntimeClient::OpenAICodex` | Агентский клиент **OpenAI Codex** (CLI / desktop app) и его домашний каталог `$CODEX_HOME` (`~/.codex`). | `Codex` / `$CODEX_HOME` | Активный клиентский рантайм. |
-| 2 | Корневой каталог рабочего пространства | `WorkspaceRootPath` | Корневая директория рабочего пространства пользователя на диске (может носить историческое имя). | `<WORKSPACE_ROOT>` | Не смешивается с клиентом `OpenAI Codex`. |
-| 3 | `codex-*` (кросс-рантаймовые утилиты) | `NeutralHarnessCLI` | Кросс-рантаймовые утилиты, обслуживающие несколько рантаймов из песочнично-доступного каталога. | `agent-*` / `harness-*` (например, `agent-git`) | Первичные нейтральные имена. |
-| 4 | `codex/<slug>` | `LegacyCompatAlias` | Прежний префикс задачных Git-веток. | `agent/<runtime>/<slug>` | Совместимый legacy-алиас (поддерживается скриптами, но не первичный для новых веток). |
-| 5 | Локальный оверлей конфигурации | `LocalOverlayRepo` | Приватный локальный Git-репозиторий сборки, манифестов, доменных хуков и личных правил конкретной машины (`local-private`). | Приватный оверлей (`local-private`) | Отделён от публичного `agent-skills-and-protocols`. |
+| 2 | `claude` / `claude-code` (рантайм) | `RuntimeClient::ClaudeCode` | Агентский клиент **Claude Code** (CLI) и его каталог конфигурации `$CLAUDE_CONFIG_DIR` (`~/.claude`). | `Claude Code` / `$CLAUDE_CONFIG_DIR`, `~/.claude` | Активный клиентский рантайм. |
+| 3 | Корневой каталог рабочего пространства | `WorkspaceRootPath` | Корневая директория рабочего пространства пользователя на диске (может носить историческое имя). | `<WORKSPACE_ROOT>` | Не смешивается с клиентом `OpenAI Codex`. |
+| 4 | `codex-*` (кросс-рантаймовые утилиты) | `NeutralHarnessCLI` | Кросс-рантаймовые утилиты, обслуживающие несколько рантаймов из песочнично-доступного каталога. | `agent-*` / `harness-*` (например, `agent-git`) | Первичные нейтральные имена. |
+| 5 | `codex/<slug>` | `LegacyCompatAlias` | Прежний префикс задачных Git-веток. | `agent/<runtime>/<slug>` | Совместимый legacy-алиас (поддерживается скриптами, но не первичный для новых веток). |
+| 6 | Локальный оверлей конфигурации | `LocalOverlayRepo` | Приватный локальный Git-репозиторий сборки, манифестов, доменных хуков и личных правил конкретной машины (`local-private`). | Приватный оверлей (`local-private`) | Отделён от публичного `agent-skills-and-protocols`. |
 
 ### 4.2. Разведение 3 ролей файлов `AGENTS.md`
 

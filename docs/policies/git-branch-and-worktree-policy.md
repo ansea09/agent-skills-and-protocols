@@ -1,14 +1,14 @@
-# Политика управления Git-ветками и worktree для ИИ-агентов (Antigravity и Codex)
+# Политика управления Git-ветками и worktree для ИИ-агентов (Antigravity, Codex и Claude Code)
 
-Версия: `2.3` от `2026-12-06`  
-Статус: действующая сквозная политика (страта `X1` — канонический источник истины; для внешнего публичного адаптера `claude-code/` действует отдельный статус в `claude-code/README.md`)  
+Версия: `2.4` от `2026-12-08`  
+Статус: действующая сквозная политика (страта `X1` — канонический источник истины для активных рантаймов `Antigravity`, `Codex` и `Claude Code`; профиль установки адаптера `claude-code/` описан в `claude-code/README.md`)  
 Методическая опора: **DORA** (*Trunk-Based Development*, *Working in Small Batches*, *Accelerate State of DevOps 2024*, *State of AI-assisted Software Development 2025*), Мартин Фаулер (*Patterns for Managing Source Code Branches*), официальные практики изоляции параллельных ИИ-агентов через `git worktree`, **AI Operations Manager** (`OM.G09`, `OM.P05`, `OM.P12`), **FPF** (`A.21`, `04-source-fidelity`), а также навыки `clean-worktree-guard` и `release-coordination`.
 
 ---
 
 ## 0. Место документа в трёхосевой информационной архитектуре (`X × Y × Z`)
 
-Эта политика выше любого отдельного навыка (`X4`) и хранится в одном каноническом файле без копирования полного текста в другие места (полная матрица `X × Y × Z` из 11 страт — в [agent-governance-information-architecture.md](../agent-governance-information-architecture.md) `v2.0`, точка входа по публичным артефактам — в [governance/README.md](../../governance/README.md)):
+Эта политика выше любого отдельного навыка (`X4`) и хранится в одном каноническом файле без копирования полного текста в другие места (полная матрица `X × Y × Z` из 11 страт — в [agent-governance-information-architecture.md](../agent-governance-information-architecture.md) `v2.1`, точка входа по публичным артефактам — в [governance/README.md](../../governance/README.md)):
 
 | Страта | Публичный артефакт | Назначение и момент загрузки |
 | --- | --- | --- |
@@ -43,8 +43,8 @@
    - В каждом Git-репозитории обязана существовать ровно одна базовая ветка (`main`, либо `master` в унаследованных проектах). Репозитории без базовой ветки не допускаются.
    - Вне активной правки основной worktree репозитория чист и стоит на `main`/`master`. **Оставлять основной worktree в `detached HEAD` запрещено.**
 3. **Фасетный префикс задачных веток как первичный стандарт (с обратной совместимостью).**
-   - Первичный формат всех новых задачных веток через `agent-git start`: **`agent/<runtime>/<task-slug>`** (для живых рантаймов — `agent/antigravity/<slug>`, `agent/codex/<slug>`; короткий ASCII-идентификатор в `kebab-case`).
-   - Прежний формат `codex/<task-slug>` (и исторические ветки `agent/claude/<slug>`) остаётся поддерживаемым как совместимый legacy-алиас в скриптах (`agent-git`, `start-work.sh`, `inspect-branches.py`, `finish-branch.py`) и хуках `Y2–Y5`, но не используется по умолчанию для новых задач.
+   - Первичный формат всех новых задачных веток через `agent-git start`: **`agent/<runtime>/<task-slug>`** (для активных рантаймов — `agent/antigravity/<slug>`, `agent/codex/<slug>`, `agent/claude/<slug>`; короткий ASCII-идентификатор в `kebab-case`).
+   - Прежний формат `codex/<task-slug>` остаётся поддерживаемым как совместимый legacy-алиас в скриптах (`agent-git`, `start-work.sh`, `inspect-branches.py`, `finish-branch.py`) и хуках `Y2–Y5`, но не используется по умолчанию для новых задач.
 4. **Классы публичности репозиториев (`public` vs `local-private`).**
    - **`public`** (репозитории с публичным `remote` или переносимые пакеты вроде `codex-skills-and-protocols`): `agent-git check-staged`, `pre-commit` и `pre-push` жёстко блокируют локальные абсолютные пути машины (`/Users/<user>/...`, `/home/<user>/...`, `C:\Users\<user>\...`), `.DS_Store`, `__pycache__` и личные секреты.
    - **`local-private`** (локальные репозитории без публичного `remote` или с явной пометкой приватного оверлея — например, локальный оверлей конфигурации или приватный журнал ретроспектив): локальные пути хоста внутри файлов допускаются, при этом запрет на байткод, `.DS_Store` и случайные секреты сохраняется. Автоопределение класса опирается на наличие публичного `remote` / конфигурацию репозитория, чтобы исключить ложные блокировки `agent-git commit` в приватных оверлеях.
@@ -83,6 +83,7 @@
 3. **Трейлеры авторства (`Co-Authored-By`).**
    - Свои коммиты **Antigravity** подписывает трейлером `Co-Authored-By: Antigravity <noreply@google.com>`.
    - Свои коммиты **Codex** подписывает трейлером `Co-Authored-By: Codex <noreply@openai.com>`.
+   - Свои коммиты **Claude Code** подписывает трейлером `Co-Authored-By: Claude <noreply@anthropic.com>`.
    - Если один агент по поручению владельца коммитит готовую незакоммиченную работу из worktree другого агента, указывается трейлер **фактического автора правок**. Существующие чужие трейлеры при `--amend` сохраняются.
 4. **Гигиена перед коммитом и установкой.**
    - В репозиториях, запрещающих байткод в дереве, Python всегда запускается с `-B` (`PYTHONDONTWRITEBYTECODE=1`).
