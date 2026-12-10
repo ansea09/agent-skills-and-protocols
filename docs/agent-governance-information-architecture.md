@@ -1,10 +1,10 @@
 # Информационная архитектура управления ИИ-агентами (`X × Y × Z`): Эпистемы, Исполняемые гейты и Когерентность
 
-Версия: `2.2` от `2026-12-08`  
+Версия: `2.3` от `2026-12-10`\
 Статус: действующая каноническая архитектура (`X1`)  
 Связанные документы:
 - [Skill Artifact Model](skill-artifact-model.md) — модель поставки и хранения навыков (`staged source → plugin → installed copy → runtime → state`).
-- [Политика управления Git-ветками и worktree (v2.5)](policies/git-branch-and-worktree-policy.md) — эталонный сквозной регламент в стратах `X1 / X2 / X4 / Y2–Y5`.
+- [Политика управления Git-ветками и worktree (v2.6)](policies/git-branch-and-worktree-policy.md) — эталонный сквозной регламент в стратах `X1 / X2 / X4 / Y2–Y5`.
 - [Публичный пакет артефактов (`governance/`)](../governance/README.md) — переносимые шаблоны `X2`, навык `X4` (`clean-worktree-guard`) и детерминированные хуки `Y2–Y5` (`portable_guard_common.py`, `git_worktree_guard.py`, `pre-commit`/`pre-push`).
 - [ADR 0007: Классификация запросов и страховочный контур допуска FPF](adr/0007-fpf-request-classification-and-admission-guard.md).
 
@@ -22,7 +22,7 @@
 ### Граница поставки: что входит в этот публичный репозиторий, а что остаётся в локальном оверлее
 
 Этот публичный репозиторий публикует **переносимые строительные блоки** без привязки к конкретной машине или частным доменным проектам:
-- **`X1` (канонические политики):** [`docs/policies/git-branch-and-worktree-policy.md`](policies/git-branch-and-worktree-policy.md) (`v2.5`), этот документ (`IA v2.2`) и FPF-протоколы в [`protocols/`](../protocols/README.md);
+- **`X1` (канонические политики):** [`docs/policies/git-branch-and-worktree-policy.md`](policies/git-branch-and-worktree-policy.md) (`v2.6`), этот документ (`IA v2.3`) и FPF-протоколы в [`protocols/`](../protocols/README.md);
 - **шаблоны `X2` (всегда включённые правила):** [`governance/layer-2-rules/`](../governance/layer-2-rules/);
 - **`X4` (переносимые навыки и плагины):** [`skills/`](../skills/) и [`plugins/`](../plugins/) (`fpf-work-guide`, `doc-to-md`, `speech-to-md`, `clean-worktree-guard`), а также адаптеры [`claude-code/`](../claude-code/);
 - **`Y4` (CLI-фасад):** `agent-git`, `start-work.sh`, `inspect-branches.py`, `finish-branch.py` внутри `clean-worktree-guard`;
@@ -70,6 +70,12 @@ flowchart LR
     Z5 -->|"audits_and_evolves"| X1
 ```
 
+### Запись документа и границы Git-хода
+
+Во всех трёх рантаймах `X1` задаёт правило File-First. Агент записывает запрошенный большой самостоятельный документ в Markdown и возвращает ссылку. В `X2` остаются короткая ссылка на правило и пользовательские исключения. Указание `[in-chat]` выбирает ответ в чате, а `[keep-dirty]` сохраняет черновик в рабочем дереве без коммита.
+
+Рантайм фиксирует наблюдения о собственных записях хода в `Y2–Y3`. Фасад `agent-git` в `Y4` проверяет их перед коммитом в задачную ветку и возвращает сводку. Решение о слиянии принимает владелец отдельно. Условия отказа и границы автоматической фиксации определяет раздел 4 [политики Git](policies/git-branch-and-worktree-policy.md).
+
 ### Сводная таблица 11 страт и критериев включения
 
 | № | Страта | Ось | Типовые артефакты (публичный пакет / локальный оверлей) | Типизированное ребро (`B.1.1`) | Критерий включения (что живёт здесь) | Что запрещено класть сюда |
@@ -106,7 +112,7 @@ flowchart LR
 
 ### 4.1. Разведение ролей и префиксов
 
-| # | Устаревшее или неоднозначное имя | Каноническая роль (`NameCard`) | Точное значение и граница | Каноническое имя в `v2.2` | Статус совместимости |
+| # | Устаревшее или неоднозначное имя | Каноническая роль (`NameCard`) | Точное значение и граница | Каноническое имя в `v2.3` | Статус совместимости |
 | --- | --- | --- | --- | --- | --- |
 | 1 | `codex` (рантайм) | `RuntimeClient::OpenAICodex` | Агентский клиент **OpenAI Codex** (CLI / desktop app) и его домашний каталог `$CODEX_HOME` (`~/.codex`). | `Codex` / `$CODEX_HOME` | Активный клиентский рантайм. |
 | 2 | `deepseek` / `dsh` (рантайм) | `RuntimeClient::DeepSeekHarness` | Агентский клиент **DeepSeek Harness** (desktop app + CLI `dsh`) и его домашний каталог `$DSH_HOME` (`~/.dsh`) / общий корень `$DSH_AGENTS_HOME` (`~/.agents`). | `DeepSeek Harness` / `$DSH_HOME`, `~/.dsh` | Активный клиентский рантайм. |

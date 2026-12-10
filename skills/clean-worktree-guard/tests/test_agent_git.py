@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 import json
+import hashlib
 import os
 from pathlib import Path
 import subprocess
@@ -50,6 +51,128 @@ class AgentGitTests(unittest.TestCase):
 
     def _ag(self, repo: Path, *args: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
         return _run([sys.executable, "-B", str(AGENT_GIT), *args], cwd=repo, env=env)
+
+    def _turn_repo(self, name: str) -> Path:
+        repo = _init_repo(self.root, name)
+        self.assertEqual(self._ag(repo, "start", "--slug", "own-turn").returncode, 0)
+        return repo
+
+    def _turn_record(self, repo: Path, path: str, content: bytes | None, *, stage=False) -> Path:
+        # Build observations as the hook would, independent of the implementation's helpers.
+        file = repo / path
+        def observed():
+            if not file.exists():
+                return None
+            return {"mode": "100644", "sha256": hashlib.sha256(file.read_bytes()).hexdigest()}
+        before = observed()
+        ls = _run(["git", "ls-files", "--stage", "--", path], repo).stdout.split()
+        index_before = {"mode": ls[0], "oid": ls[1]} if ls else None
+        parent = _run(["git", "rev-parse", "HEAD"], repo).stdout.strip()
+        if content is None:
+            file.unlink()
+        else:
+            file.write_bytes(content)
+        if stage:
+            subprocess.run(["git", "add", "--", path], cwd=repo, check=True)
+        raw_index = subprocess.check_output(["git", "ls-files", "--stage", "-z"], cwd=repo)
+        record = {"schema_version": 1, "turn_id": "turn-" + repo.name, "repo": str(repo),
+                  "worktree": str(repo), "branch": _run(["git", "branch", "--show-current"], repo).stdout.strip(),
+                  "head": parent, "index_sha256": hashlib.sha256(raw_index).hexdigest(),
+                  "paths": [{"path": path, "index_before": index_before, "before": before, "after": observed()}]}
+        dest = self.root / (repo.name + ".json")
+        dest.write_text(json.dumps(record))
+        return dest
+
+    def _turn_commit(self, repo: Path, record: Path, *extra: str):
+        return self._ag(repo, "commit", "--turn-state", str(record), "--summary", "-m", "finish the turn", *extra)
+
+    def test_turn_new_or_prepared_path_preserves_foreign_index_and_is_idempotent(self) -> None:
+        for prepared in (False, True):
+            with self.subTest(prepared=prepared):
+                repo = self._turn_repo("prepared-" + str(prepared).lower())
+                foreign = repo / "foreign.txt"
+                foreign.write_text("staged")
+                subprocess.run(["git", "add", "--", "foreign.txt"], cwd=repo, check=True)
+                foreign.write_text("another unstaged edit")
+                record = self._turn_record(repo, "new [1].bin", b"\x00\xff\r\n", stage=prepared)
+                first = self._turn_commit(repo, record)
+                self.assertEqual(first.returncode, 0, first.stderr)
+                head = _run(["git", "rev-parse", "HEAD"], repo).stdout.strip()
+                self.assertIn("TURN_COMMIT_SHA=" + head, first.stdout)
+                self.assertIn("Co-Authored-By:", _run(["git", "log", "-1", "--format=%B"], repo).stdout)
+                self.assertEqual(_run(["git", "diff", "--name-only", "HEAD^", "HEAD"], repo).stdout, "new [1].bin\n")
+                self.assertEqual(subprocess.check_output(["git", "show", "HEAD:new [1].bin"], cwd=repo), b"\x00\xff\r\n")
+                self.assertEqual(_run(["git", "diff", "--cached", "--name-only"], repo).stdout, "foreign.txt\n")
+                self.assertEqual(_run(["git", "show", ":foreign.txt"], repo).stdout, "staged")
+                self.assertEqual(foreign.read_text(), "another unstaged edit")
+                replay = self._turn_commit(repo, record)
+                self.assertEqual(replay.returncode, 0, replay.stderr)
+                self.assertIn(head, replay.stdout)
+                self.assertEqual(_run(["git", "rev-list", "--count", "HEAD"], repo).stdout.strip(), "2")
+
+    def test_turn_refuses_without_changing_head_index_or_working_files(self) -> None:
+        for case in ("partially-staged", "index-changed", "working-changed", "head-changed", "rejected-hook", "hook-edit", "unrelated-base"):
+            with self.subTest(case=case):
+                repo = self._turn_repo(case)
+                own = repo / "README.md"
+                if case == "partially-staged":
+                    own.write_bytes(b"foreign staging")
+                    subprocess.run(["git", "add", "--", own.name], cwd=repo, check=True)
+                    own.write_bytes(b"foreign working change")
+                if case == "unrelated-base":
+                    subprocess.run(["git", "switch", "main"], cwd=repo, check=True, capture_output=True)
+                record = self._turn_record(repo, own.name, b"own expected\n")
+                if case == "head-changed":
+                    subprocess.run(["git", "commit", "--allow-empty", "-qm", "another commit"], cwd=repo, check=True)
+                if case == "working-changed":
+                    own.write_bytes(b"concurrent change")
+                if case == "index-changed":
+                    foreign = repo / "foreign.txt"
+                    foreign.write_bytes(b"concurrent staging")
+                    subprocess.run(["git", "add", "--", foreign.name], cwd=repo, check=True)
+                if case in ("hook-edit", "rejected-hook"):
+                    hook = repo / ".git/hooks/pre-commit"
+                    hook.write_text("#!/bin/sh\n" + ("printf 'late edit' > README.md\n" if case == "hook-edit" else "exit 1\n"))
+                    hook.chmod(0o755)
+                head = _run(["git", "rev-parse", "HEAD"], repo).stdout
+                index = (repo / ".git/index").read_bytes()
+                work = own.read_bytes()
+                result = self._turn_commit(repo, record, "--allow-main")
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertNotIn("TURN_COMMIT_SHA=", result.stdout)
+                self.assertNotIn("открытые PR", result.stdout)
+                self.assertEqual(_run(["git", "rev-parse", "HEAD"], repo).stdout, head)
+                self.assertEqual((repo / ".git/index").read_bytes(), index)
+                self.assertEqual(own.read_bytes(), b"late edit" if case == "hook-edit" else work)
+                self.assertFalse((repo / ".git/index.lock").exists())
+
+    def test_turn_deletion_and_summary_ancestry_outcomes(self) -> None:
+        repo = self._turn_repo("summary-turn")
+        self.assertIsNone(json.loads(self._ag(repo, "summary", "--json").stdout)["close_hint"])
+        record = self._turn_record(repo, "README.md", None)
+        result = self._turn_commit(repo, record)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse((repo / "README.md").exists())
+        self.assertEqual(_run(["git", "ls-tree", "--name-only", "HEAD"], repo).stdout, "")
+        info = json.loads(self._ag(repo, "summary", "--json").stdout)
+        lines = self._ag(repo, "summary").stdout.splitlines()
+        self.assertEqual(lines, [info["summary_line"], info["close_hint"]])
+        for name in (str(repo), "agent/codex/own-turn", "main"):
+            self.assertIn(name, lines[1])
+        original = lib.run_git
+        def broken(root, *args, **kw):
+            if args[:2] == ("merge-base", "--is-ancestor"):
+                return subprocess.CompletedProcess(args, 128, "", "unreadable")
+            return original(root, *args, **kw)
+        with patch.object(lib, "run_git", side_effect=broken):
+            unknown = lib.format_git_summary(repo)
+            self.assertIsNone(unknown["close_hint"])
+            self.assertIn("не удалось", unknown["merged_status"])
+        for branch in ("main", "unmanaged"):
+            subprocess.run(["git", "switch", *(["-c"] if branch == "unmanaged" else []), branch], cwd=repo, check=True, capture_output=True)
+            self.assertIsNone(json.loads(self._ag(repo, "summary", "--json").stdout)["close_hint"])
+        with patch.object(lib, "detect_base_branch", side_effect=RuntimeError("unknown")):
+            self.assertIsNone(lib.format_git_summary(repo)["close_hint"])
 
     def test_faceted_start_lease_commit_summary_and_local_close(self) -> None:
         repo = _init_repo(self.root, "local-repo")

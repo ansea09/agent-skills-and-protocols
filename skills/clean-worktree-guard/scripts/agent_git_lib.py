@@ -18,6 +18,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import stat
 from typing import Any
 import unicodedata
 from uuid import uuid4
@@ -1102,13 +1103,15 @@ def check_staged_hygiene(
     scope: str = "any",
     check_public_paths: bool = True,
     allow_ascii_name: bool = False,
+    index_file: Path | None = None,
 ) -> dict[str, Any]:
     """Sandbox-safe staged-changes hygiene gate (no external tools required)."""
     root = repo_toplevel(repo)
     effective_public_check = check_public_paths and not repo_allows_host_paths(root)
     nc6_check_public = not repo_is_private_for_nc6(root, check_public_paths=check_public_paths)
     effective_allow_ascii = allow_ascii_name or (os.environ.get(ALLOW_ASCII_NAME_ENV, "").strip() == "1")
-    index_env = {"GIT_INDEX_FILE": os.environ["GIT_INDEX_FILE"]} if os.environ.get("GIT_INDEX_FILE") else None
+    index_path = index_file or os.environ.get("GIT_INDEX_FILE")
+    index_env = {"GIT_INDEX_FILE": str(index_path)} if index_path else None
 
     res = run_git(root, "diff", "--cached", "--name-status", "-z", env=index_env)
     if res.returncode != 0:
@@ -1191,6 +1194,267 @@ def check_staged_hygiene(
     }
 
 
+def _git_bytes(root: Path, *args: str, index: Path | None = None) -> bytes:
+    """Git's byte counts, blobs and NUL-delimited paths must survive text translation."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env.update(GIT_OPTIONAL_LOCKS="0", GIT_NO_REPLACE_OBJECTS="1", GIT_TERMINAL_PROMPT="0")
+    if index:
+        env["GIT_INDEX_FILE"] = str(index)
+    result = subprocess.run(["git", "-C", str(root), "--literal-pathspecs", *args],
+                            capture_output=True, stdin=subprocess.DEVNULL, env=env, check=False)
+    if result.returncode:
+        raise ValueError(result.stderr.decode(errors="replace").strip() or f"git {args[0]} failed")
+    return result.stdout
+
+
+def _index_entries(root: Path, index: Path | None = None) -> tuple[str, dict[str, dict[str, str]]]:
+    raw = _git_bytes(root, "ls-files", "--stage", "-z", index=index)
+    entries = {}
+    for row in raw.rstrip(b"\0").split(b"\0") if raw else ():
+        metadata, name = row.split(b"\t", 1)
+        mode, oid, stage = metadata.decode("ascii").split()
+        if stage != "0":
+            raise ValueError("unmerged index")
+        entries[os.fsdecode(name)] = {"mode": mode, "oid": oid}
+    return hashlib.sha256(raw).hexdigest(), entries
+
+
+def _work_version(root: Path, rel: str) -> dict[str, str] | None:
+    path = root / rel
+    if path.parent.resolve() != path.parent:
+        raise ValueError(f"directory traverses a symbolic link: {rel}")
+    try:
+        mode = path.lstat().st_mode
+    except FileNotFoundError:
+        return None
+    if stat.S_ISLNK(mode):
+        data, git_mode = os.fsencode(os.readlink(path)), "120000"
+    elif stat.S_ISREG(mode):
+        data, git_mode = path.read_bytes(), "100755" if mode & stat.S_IXUSR else "100644"
+    else:
+        raise ValueError(f"expected a file or symbolic link: {rel}")
+    return {"mode": git_mode, "sha256": hashlib.sha256(data).hexdigest()}
+
+
+def _turn_identity(root: Path, state: dict[str, Any], allow_main: bool) -> None:
+    if not isinstance(state, dict) or state.get("schema_version") != 1 or not isinstance(state.get("turn_id"), str) or not state["turn_id"].strip():
+        raise ValueError("a versioned turn record with a turn_id is required")
+    main_root = primary_worktree_root(root)
+    if str(root) != state.get("worktree") or str(main_root) != state.get("repo"):
+        raise ValueError("turn belongs to a different repository or worktree")
+    branch = _git_bytes(root, "symbolic-ref", "--short", "HEAD").decode().strip()
+    if branch != state.get("branch"):
+        raise ValueError("turn branch changed")
+    base = detect_base_branch(root)["local_name"]
+    if branch == base or not is_managed_task_branch(branch):
+        # The private overlay identifies its one base exception by the workspace registry.
+        if not (allow_main and branch == base == "main" and root == main_root
+                and root.parts[-3:] == ("docs", "private", "agent-feedback")):
+            raise ValueError("automatic commit requires a managed task branch")
+        registry = root.parents[2] / RUNTIME_ZONE_DIRNAME / "harness-state" / "workspace-registry.json"
+        registered = json.loads(registry.read_bytes())["repositories"]
+        if not any(r.get("path") == "docs/private/agent-feedback" and r.get("custody_class") == "personal-private" for r in registered):
+            raise ValueError("feedback repository is not identified in the workspace registry")
+    if not isinstance(state.get("head"), str) or not OID_RE.fullmatch(state["head"]):
+        raise ValueError("invalid starting commit")
+    if not isinstance(state.get("paths"), list) or not state["paths"]:
+        raise ValueError("no paths attributed to the turn")
+    names = set()
+    for item in state["paths"]:
+        if not isinstance(item, dict) or not {"path", "before", "after", "index_before"} <= item.keys():
+            raise ValueError("incomplete path evidence")
+        rel = item["path"]
+        if not isinstance(rel, str) or not rel or Path(rel).as_posix() != rel or Path(rel).is_absolute() or "\0" in rel:
+            raise ValueError("invalid repository-relative path")
+        if rel in names or rel == "." or ".." in Path(rel).parts or any(x.casefold() == ".git" for x in Path(rel).parts):
+            raise ValueError(f"ambiguous turn path: {rel}")
+        names.add(rel)
+
+
+def _blob_work_version(root: Path, rel: str, entry: dict[str, str] | None) -> dict[str, str] | None:
+    if entry is None:
+        return None
+    mode, oid = entry["mode"], entry["oid"]
+    args = ("blob", oid) if mode == "120000" else ("--filters", f"--path={rel}", oid)
+    data = _git_bytes(root, "cat-file", *args)
+    return {"mode": mode, "sha256": hashlib.sha256(data).hexdigest()}
+
+
+def _check_turn_observations(root: Path, state: dict[str, Any]) -> dict[str, dict[str, str]]:
+    if _git_bytes(root, "rev-parse", "HEAD").decode().strip() != state["head"]:
+        raise ValueError("starting HEAD changed")
+    signature, staged = _index_entries(root)
+    if signature != state.get("index_sha256"):
+        raise ValueError("observed Git index changed")
+    for item in state["paths"]:
+        rel = item["path"]
+        row = _git_bytes(root, "ls-tree", "-z", state["head"], "--", rel)
+        entry = None
+        if row:
+            meta, name = row.rstrip(b"\0").split(b"\t", 1)
+            mode, kind, oid = meta.decode("ascii").split()
+            if kind != "blob" or os.fsdecode(name) != rel:
+                raise ValueError(f"unsupported tree entry: {rel}")
+            entry = {"mode": mode, "oid": oid}
+        before = _blob_work_version(root, rel, entry)
+        if item["index_before"] != entry or item["before"] != before:
+            raise ValueError(f"pre-existing edits on turn path: {rel}")
+        if item["after"] == before or _work_version(root, rel) != item["after"]:
+            raise ValueError(f"working version changed or has no attributable change: {rel}")
+    return staged
+
+
+def _store_turn(path: Path, payload: dict[str, Any]) -> None:
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(payload, ensure_ascii=True), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def verify_turn_transaction(phase: str, updates: bytes) -> None:
+    if phase != "prepared":
+        return
+    pending = Path(os.environ["AGENT_GIT_TURN_PENDING"])
+    record = json.loads(pending.read_bytes())
+    state, root = record["state"], Path(record["state"]["worktree"])
+    ref = os.fsencode("refs/heads/" + state["branch"])
+    changes = {name: (old, new) for old, new, name in (row.split(b" ", 2) for row in updates.splitlines())}
+    if ref not in changes or set(changes) - {ref, b"HEAD"}:
+        raise ValueError("unexpected branch transaction")
+    old, new = changes[ref]
+    if old.decode() not in (state["head"], "0" * len(state["head"])) or not OID_RE.fullmatch(new.decode()):
+        raise ValueError("unexpected branch tip in transaction")
+    _turn_identity(root, state, record["allow_main"])
+    _check_turn_observations(root, state)
+    commit = new.decode()
+    identity = _git_bytes(root, "show", "-s", "--format=%P %T", commit).decode().strip()
+    if identity != f"{state['head']} {record['tree']}":
+        raise ValueError("Git candidate has an unexpected parent or tree")
+    record["commit"] = commit
+    _store_turn(pending, record)
+
+
+def _finish_pending(root: Path, directory: Path, index: Path, fingerprint: str) -> str | None:
+    pending = directory / "pending.json"
+    if not pending.exists():
+        return None
+    record = json.loads(pending.read_bytes())
+    if record["fingerprint"] != fingerprint:
+        raise ValueError("turn identifier already used with different evidence")
+    commit = record.get("commit")
+    if not commit:
+        return None
+    reachable = run_git(root, "merge-base", "--is-ancestor", commit, "HEAD")
+    if reachable.returncode == 1:
+        return None  # Git vetoed the prepared transaction; the reference was never updated.
+    if reachable.returncode != 0:
+        raise ValueError("cannot determine whether the pending commit was published")
+    actual = _index_entries(root)[0]
+    if actual != record["post_index_sha256"]:
+        if actual != record["state"]["index_sha256"] or _git_bytes(root, "rev-parse", "HEAD").decode().strip() != commit:
+            raise ValueError("index changed after commit; saved index and recovery record retained")
+        os.replace(directory / "post-index", index)
+    _store_turn(directory / "receipt.json", {"commit": commit, "fingerprint": fingerprint})
+    return commit
+
+
+def commit_turn(root: Path, state_path: Path, message: str, trailer: str, *, scope: str,
+                allow_main: bool, allow_ascii_name: bool) -> str:
+    """Hold Git's real index lock while Git commits a separate, turn-only index.
+
+    The normal commit hooks still run. An additional prepared-reference hook checks
+    the exact parent/tree and the working versions under Git's reference locks.
+    The receipt and prepared index allow an interrupted publication to be retried.
+    """
+    try:
+        import fcntl
+    except ImportError as exc:
+        raise ValueError("this host cannot lock the turn's recovery journal") from exc
+    state = json.loads(state_path.read_bytes())
+    _turn_identity(root, state, allow_main)
+    fingerprint = sha256_text(json.dumps(state, sort_keys=True))
+    gd = repo_git_dir(root)
+    directory = gd / "agent-turns" / sha256_text(state["turn_id"])
+    directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+    index, index_lock = gd / "index", gd / "index.lock"
+    owner = directory / "lock-owner"
+    with owner.open("ab") as mutex:
+        fcntl.flock(mutex, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        receipt = directory / "receipt.json"
+        if receipt.exists():
+            saved = json.loads(receipt.read_bytes())
+            if saved["fingerprint"] != fingerprint or run_git(root, "merge-base", "--is-ancestor", saved["commit"], "HEAD").returncode != 0:
+                raise ValueError("previous turn receipt does not match this request or branch history")
+            if index_lock.exists() and owner.samefile(index_lock):
+                index_lock.unlink()
+            return saved["commit"]
+        try:
+            os.link(owner, index_lock)
+        except FileExistsError:
+            if not owner.samefile(index_lock):
+                raise ValueError("worktree index is locked by another operation")
+        pending = directory / "pending.json"
+        try:
+            replay = _finish_pending(root, directory, index, fingerprint)
+            if replay:
+                return replay
+            if any((gd / name).exists() for name in ACTIVE_OP_MARKERS):
+                raise ValueError("Git operation in progress")
+            staged = _check_turn_observations(root, state)
+            candidate, post = directory / "candidate-index", directory / "post-index"
+            candidate.unlink(missing_ok=True)
+            _git_bytes(root, "read-tree", state["head"], index=candidate)
+            names = [item["path"] for item in state["paths"]]
+            _git_bytes(root, "add", "-A", "--", *names, index=candidate)
+            _, expected = _index_entries(root, candidate)
+            changed = set(os.fsdecode(path) for path in _git_bytes(root, "diff", "--cached", "--no-renames", "--name-only", "-z", state["head"], index=candidate).split(b"\0") if path)
+            if changed != set(names):
+                raise ValueError("Git staged an unexpected set of paths")
+            hygiene = check_staged_hygiene(root, scope=scope, allow_ascii_name=allow_ascii_name, index_file=candidate)
+            if not hygiene["ok"]:
+                raise ValueError("\n".join(hygiene["errors"]))
+            for warning in hygiene["warnings"]:
+                print(f"WARNING: {warning}", file=sys.stderr)
+            shutil.copy2(index, post)
+            for item in state["paths"]:
+                rel = item["path"]
+                new = expected.get(rel)
+                if _blob_work_version(root, rel, new) != item["after"]:
+                    raise ValueError(f"staged blob differs from observed version: {rel}")
+                if staged.get(rel) not in (item["index_before"], new):
+                    raise ValueError(f"partially staged or foreign changes on turn path: {rel}")
+                if new is None:
+                    _git_bytes(root, "update-index", "--force-remove", "--", rel, index=post)
+                else:
+                    _git_bytes(root, "update-index", "--add", "--cacheinfo", new["mode"], new["oid"], rel, index=post)
+            post_hash, post_entries = _index_entries(root, post)
+            foreign = {k: v for k, v in staged.items() if k not in changed}
+            if {k: v for k, v in post_entries.items() if k not in changed} != foreign:
+                raise ValueError("prepared index would change another path")
+            tree = _git_bytes(root, "write-tree", index=candidate).decode().strip()
+            _store_turn(pending, {"fingerprint": fingerprint, "state": state, "allow_main": allow_main,
+                                  "tree": tree, "post_index_sha256": post_hash})
+            guard = "agent-turn-" + uuid4().hex
+            command = shlex.join([sys.executable, "-IB", str(Path(__file__).with_name("agent-git")), "_turn-verify"])
+            opts = ["-c", f"hook.{guard}.event=reference-transaction", "-c", f"hook.{guard}.command={command}"]
+            if guard not in run_git(root, *opts, "hook", "list", "reference-transaction").stdout.splitlines():
+                raise ValueError("Git cannot verify the expected tree under the reference lock")
+            env = {"GIT_INDEX_FILE": str(candidate), "AGENT_GIT_TURN_PENDING": str(pending)}
+            if allow_ascii_name:
+                env[ALLOW_ASCII_NAME_ENV] = "1"
+            result = run_git(root, *opts, "commit", "-m", message, "--trailer", trailer, env=env, timeout=60)
+            commit = _finish_pending(root, directory, index, fingerprint)
+            if not commit:
+                raise ValueError(result.stderr.strip() or result.stdout.strip() or "Git did not commit the verified tree")
+            return commit
+        finally:
+            # Keep a recovery record even on a hook veto or process interruption.
+            if index_lock.exists() and owner.samefile(index_lock):
+                index_lock.unlink()
+            if receipt.exists():
+                for name in ("candidate-index", "post-index", "pending.json"):
+                    (directory / name).unlink(missing_ok=True)
+
+
 def format_git_summary(
     repo: str | Path,
     *,
@@ -1204,18 +1468,25 @@ def format_git_summary(
     st = run_git(root, "status", "--porcelain=v1", "--untracked-files=all")
     dirty_label = "грязь" if st.stdout.strip() else "чисто"
 
+    close_hint = None
     try:
         base = detect_base_branch(root)
         base_name = base["local_name"]
         head_sha = run_git(root, "rev-parse", "HEAD").stdout.strip()
         if branch == base_name:
             merged_part = f"на {base_name}"
-        elif head_sha and run_git(root, "merge-base", "--is-ancestor", head_sha, base["local_sha"]).returncode == 0:
-            merged_part = f"влито в {base_name}"
         else:
-            cnt = run_git(root, "rev-list", "--count", f"{base['local_sha']}..HEAD")
-            ahead = cnt.stdout.strip() if cnt.returncode == 0 else "?"
-            merged_part = f"не влито в {base_name} (ahead {ahead})"
+            ancestry = run_git(root, "merge-base", "--is-ancestor", head_sha, base["local_sha"]) if head_sha else None
+            if ancestry is not None and ancestry.returncode == 0:
+                merged_part = f"влито в {base_name}"
+            elif ancestry is not None and ancestry.returncode == 1:
+                cnt = run_git(root, "rev-list", "--count", f"{base['local_sha']}..HEAD")
+                ahead = cnt.stdout.strip() if cnt.returncode == 0 else "?"
+                merged_part = f"не влито в {base_name} (ahead {ahead})"
+                if is_managed_task_branch(branch):
+                    close_hint = f"Для свежего чата: влей ветку `{branch}` в `{base_name}` и закрой её в репозитории `{root}`."
+            else:
+                merged_part = f"не удалось проверить вливание в {base_name}"
 
         if not base["has_remotes"]:
             remote_part = "нет remote"
@@ -1289,6 +1560,7 @@ def format_git_summary(
         "remote_status": remote_part,
         "pr_status": pr_part,
         "summary_line": line,
+        "close_hint": close_hint,
     }
 
 

@@ -248,6 +248,22 @@ def _cmd_check_staged(args: argparse.Namespace) -> int:
 
 def _cmd_commit(args: argparse.Namespace) -> int:
     root = lib.repo_toplevel(args.repo)
+    if args.turn_state:
+        if not args.message.strip() or args.file or args.paths or args.amend or args.skip_check or args.no_trailer:
+            print("ERROR: a turn commit requires an explicit -m and its own verified paths and checks", file=sys.stderr)
+            return 1
+        runtime = lib.detect_runtime(args.author_agent or args.agent)
+        try:
+            sha = lib.commit_turn(root, Path(args.turn_state), args.message,
+                                  lib.RUNTIME_TRAILERS.get(runtime, lib.RUNTIME_TRAILERS["codex"]),
+                                  scope=args.scope, allow_main=args.allow_main, allow_ascii_name=args.allow_ascii_name)
+        except (OSError, ValueError, KeyError, TypeError, RuntimeError, subprocess.SubprocessError) as exc:
+            print(f"ERROR: turn commit deferred: {exc}", file=sys.stderr)
+            return 1
+        print(f"TURN_COMMIT_SHA={sha}")
+        if args.summary:
+            _print_summary(lib.format_git_summary(root))
+        return 0
     sym = lib.run_git(root, "symbolic-ref", "--quiet", "--short", "HEAD")
     branch = sym.stdout.strip() if sym.returncode == 0 else ""
     if not args.allow_main and (not branch or branch in lib.PROTECTED_BRANCHES):
@@ -293,6 +309,8 @@ def _cmd_commit(args: argparse.Namespace) -> int:
         sys.stdout.write(res.stdout)
     if res.stderr:
         sys.stderr.write(res.stderr)
+    if res.returncode == 0 and args.summary:
+        _print_summary(lib.format_git_summary(root))
     return res.returncode
 
 
@@ -469,12 +487,18 @@ def _cmd_status(args: argparse.Namespace) -> int:
     return 0
 
 
+def _print_summary(info: dict[str, Any]) -> None:
+    print(info["summary_line"])
+    if info["close_hint"]:
+        print(info["close_hint"])
+
+
 def _cmd_summary(args: argparse.Namespace) -> int:
     info = lib.format_git_summary(args.repo, check_remote=args.check_remote, check_prs=args.check_prs)
     if args.json:
         print(json.dumps(info, ensure_ascii=False, indent=2))
     else:
-        print(info["summary_line"])
+        _print_summary(info)
     return 0
 
 
@@ -694,6 +718,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_com.add_argument("--allow-main", action="store_true")
     p_com.add_argument("--allow-ascii-name", action="store_true", help="Bypass NC-6-E1 Cyrillic filename requirement for intentional English attachments")
     p_com.add_argument("--skip-check", action="store_true")
+    p_com.add_argument("--turn-state", help="Commit only changes evidenced by this turn record")
+    p_com.add_argument("--summary", action="store_true", help="Print the complete Git summary on success")
     p_com.add_argument("paths", nargs="*")
     p_com.set_defaults(func=_cmd_commit)
 
@@ -736,7 +762,20 @@ def build_parser() -> argparse.ArgumentParser:
     p_tx.add_argument("phase")
     p_tx.set_defaults(func=_cmd_tx_verify)
 
+    p_turn = sub.add_parser("_turn-verify", help=argparse.SUPPRESS)
+    p_turn.add_argument("phase")
+    p_turn.set_defaults(func=_cmd_turn_verify)
+
     return p
+
+
+def _cmd_turn_verify(args: argparse.Namespace) -> int:
+    try:
+        lib.verify_turn_transaction(args.phase, sys.stdin.buffer.read())
+    except (OSError, ValueError, KeyError, TypeError, RuntimeError, subprocess.SubprocessError) as exc:
+        print(f"agent-git: {exc}", file=sys.stderr)
+        return 1
+    return 0
 
 
 def main() -> int:
