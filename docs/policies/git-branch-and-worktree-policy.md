@@ -1,7 +1,7 @@
 # Политика управления Git-ветками и worktree для ИИ-агентов (Antigravity, Codex и DeepSeek Harness)
 
 Версия: `2.6` от `2026-12-10`\
-Статус: действующая сквозная политика (страта `X1` — канонический источник истины для активных рантаймов `Antigravity`, `Codex` и `DeepSeek Harness`; внешний адаптер `claude-code/` сохраняется для совместимости в `claude-code/README.md`)  
+Статус: действующая сквозная политика (страта `X1` — канонический источник истины для активных рантаймов `Antigravity`, `Codex` и `DeepSeek Harness`; внешний адаптер `claude-code/` сохраняется для совместимости в `claude-code/README.md`)
 Методическая опора: **DORA** (*Trunk-Based Development*, *Working in Small Batches*, *Accelerate State of DevOps 2024*, *State of AI-assisted Software Development 2025*), Мартин Фаулер (*Patterns for Managing Source Code Branches*), официальные практики изоляции параллельных ИИ-агентов через `git worktree`, **AI Operations Manager** (`OM.G09`, `OM.P05`, `OM.P12`), **FPF** (`A.21`, `04-source-fidelity`), а также навыки `clean-worktree-guard` и `release-coordination`.
 
 ---
