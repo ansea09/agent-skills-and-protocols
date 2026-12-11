@@ -17,6 +17,8 @@ scripts/agent-git start --slug <task-slug> --isolated --bootstrap-venv
 
 `agent-git start` creates or selects a faceted task branch `agent/<runtime>/<task-slug>` (for example `agent/antigravity/readme-update` or `agent/codex/readme-update`; pass `--legacy-prefix` for `codex/<task-slug>`), records a local `WorktreeLease` (`.git/.../agent-lease.json`), and reports `WIP`, `Branch Age`, and in-memory merge conflicts (`git merge-tree --write-tree`). When `--isolated` is passed, it creates the linked worktree under `40-tools-runtime/worktrees/<repo>/<slug>` (override via `AGENT_GIT_WORKTREES_ROOT`, fallback `<repo>-worktrees/<slug>`).
 
+When Codex Desktop has already created a linked worktree, run `start --slug <task-slug> --adopt-worktree <full-source-sha>` from that checkout. Use the source commit selected for the Desktop task. The command checks the linked checkout, commit, clean state, branch availability, and lease before attaching a named branch in place. The same session can repeat the command with the same source SHA. Record `START_WORK_REPO`, `START_WORK_BRANCH`, and `START_WORK_ADOPTED_FROM_SHA` before editing.
+
 For commits, three-tier closure, and mandatory output summaries:
 
 ```bash
@@ -64,8 +66,9 @@ branches, and propose the specific next step from the recovery hints:
 - Dirty tree: leave its changes in place and propose deliberate preservation
   or a separate clean worktree. Do not automatically stash, commit, reset,
   delete, or move the changes.
-- Detached HEAD: inspect and preserve the detached commit under an unused
-  branch name before selecting a task branch or base.
+- Detached HEAD: use `--adopt-worktree` for a client-created linked checkout
+  at the agreed source commit. In other checkouts, preserve the detached
+  commit before selecting a task branch or base.
 
 `START_WORK_SUGGESTED_COMMAND` is a quoted command to review;
 `START_WORK_SUGGESTED_COMMAND_TEMPLATE` is incomplete until its placeholders
@@ -94,6 +97,8 @@ proof of actual admission for editing.
 ## Task Branch Lifecycle
 
 Use one task branch while its work is in progress, under review or awaiting merge. Keep the merge target, accepted task-head commit and repository identifiable in the task, PR or handoff. Published work and decision records belong in the merge target and project history.
+
+For a worktree adopted from a client, the lease holder closes it after checking that the client has finished using it and the accepted tip is integrated. Run `agent-git close --branch <task-branch> --tip <accepted-tip> --release-adopted-worktree` from the base checkout. Leave the linked checkout available while its client is using it.
 
 ### Close a merged task
 

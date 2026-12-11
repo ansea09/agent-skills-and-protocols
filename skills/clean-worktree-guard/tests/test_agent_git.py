@@ -86,6 +86,93 @@ class AgentGitTests(unittest.TestCase):
     def _turn_commit(self, repo: Path, record: Path, *extra: str):
         return self._ag(repo, "commit", "--turn-state", str(record), "--summary", "-m", "finish the turn", *extra)
 
+    def test_adopt_linked_worktree_commit_and_release(self) -> None:
+        repo = _init_repo(self.root)
+        source = _run(["git", "rev-parse", "HEAD"], repo).stdout.strip()
+        linked = self.root / "client-worktree"
+        self.assertEqual(_run(["git", "worktree", "add", "--detach", str(linked), source], repo).returncode, 0)
+        branches = "refs/heads/agent/codex/client-task"
+        args = ("start", "--slug", "client-task", "--agent", "codex",
+                "--session-id", "client-session", "--adopt-worktree", source)
+        self.assertEqual(self._ag(linked, *args, "--dry-run").returncode, 0)
+        self.assertFalse(lib.lease_path(linked).exists())
+        self.assertNotEqual(_run(["git", "show-ref", "--verify", "--quiet", branches], repo).returncode, 0)
+        adopted = self._ag(linked, *args)
+        self.assertEqual(adopted.returncode, 0, adopted.stderr)
+        self.assertIn(f"START_WORK_REPO={linked}", adopted.stdout)
+        self.assertIn(f"START_WORK_ADOPTED_FROM_SHA={source}", adopted.stdout)
+        self.assertEqual(_run(["git", "rev-parse", "HEAD"], linked).stdout.strip(), source)
+        self.assertEqual(_run(["git", "symbolic-ref", "HEAD"], linked).stdout.strip(), branches)
+        lease = lib.read_lease(linked)
+        self.assertEqual(lease["session_hash"], lib.current_session_hash("client-session"))
+        self.assertEqual(lease["adopted_from_sha"], source)
+        repeated = self._ag(linked, *args)
+        self.assertIn("START_WORK_ACTION=existing_adopted_worktree", repeated.stdout)
+        self.assertEqual(lib.read_lease(linked), lease)
+
+        hooks_dir = lib.repo_git_dir(repo) / "hooks"
+        hook = hooks_dir / "pre-commit"
+        tool = os.fspath(AGENT_GIT)
+        hook.write_text(
+            "#!/bin/sh\n"
+            '"$AGENT_GIT_TEST_BIN" check-staged || exit $?\n'
+            'git rev-parse --show-toplevel > "$AGENT_GIT_TEST_HOOK_RECEIPT"\n',
+            encoding="utf-8",
+        )
+        hook.chmod(0o755)
+        receipt = self.root / "pre-commit-receipt"
+        (linked / "README.md").write_text("change from the client\n", encoding="utf-8")
+        result = self._ag(linked, "commit", "--agent", "codex", "-m", "client change", "--", "README.md",
+                          env={"AGENT_GIT_TEST_BIN": tool, "AGENT_GIT_TEST_HOOK_RECEIPT": str(receipt)})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(receipt.read_text().strip(), str(linked))
+        self.assertIn(lib.RUNTIME_TRAILERS["codex"], _run(["git", "log", "-1", "--format=%B"], linked).stdout)
+        self.assertIn("existing_adopted_worktree", self._ag(linked, *args).stdout)
+        tip = _run(["git", "rev-parse", "HEAD"], linked).stdout.strip()
+        close = ("close", "--branch", "agent/codex/client-task", "--tip", tip, "--session-id", "client-session")
+        early = self._ag(repo, *close, "--release-adopted-worktree")
+        self.assertIn("adopted_tip_not_integrated", early.stdout)
+        self.assertTrue(linked.is_dir())
+        self.assertEqual(_run(["git", "merge", "--ff-only", tip], repo).returncode, 0)
+        self.assertIn("adopted_worktree_release_required_from_holder", self._ag(repo, *close).stdout)
+        self.assertTrue(linked.is_dir())
+        released = self._ag(repo, *close, "--release-adopted-worktree")
+        self.assertEqual(released.returncode, 0, released.stderr)
+        self.assertFalse(linked.exists())
+        self.assertNotEqual(_run(["git", "show-ref", "--verify", "--quiet", branches], repo).returncode, 0)
+
+    def test_adoption_leaves_other_work_and_uncertain_state_in_place(self) -> None:
+        repo = _init_repo(self.root)
+        source = _run(["git", "rev-parse", "HEAD"], repo).stdout.strip()
+        linked = self.root / "client-worktree"
+        occupied = self.root / "other-worktree"
+        self.assertEqual(_run(["git", "worktree", "add", "--detach", str(linked), source], repo).returncode, 0)
+        self.assertEqual(_run(["git", "worktree", "add", "-b", "agent/codex/occupied", str(occupied)], repo).returncode, 0)
+        def start(tree=linked, slug="client-task", sha=source):
+            return self._ag(tree, "start", "--slug", slug, "--agent", "codex",
+                            "--session-id", "client-session", "--adopt-worktree", sha)
+        self.assertIn("not_an_existing_linked_worktree", start(repo).stdout)
+        self.assertIn("expected_full_source_sha", start(sha=source[:12]).stdout)
+        self.assertIn("source_sha_mismatch", start(sha="a" * len(source)).stdout)
+        self.assertIn("target_used_by_other_worktree", start(slug="occupied").stdout)
+        self.assertEqual(_run(["git", "rev-parse", "HEAD"], occupied).stdout.strip(), source)
+        path = linked / "README.md"
+        path.write_text("uncommitted client work\n")
+        self.assertIn("dirty_or_busy_worktree", start().stdout)
+        self.assertEqual(path.read_text(), "uncommitted client work\n")
+        path.write_text("initial\n")
+        fcntl = __import__("fcntl")
+        with lib.lease_path(linked).with_name(".agent-lease.lock").open("ab") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            self.assertIn("worktree_lease_busy", start().stdout)
+        lib.write_lease(linked, runtime="codex", session_hash=lib.current_session_hash("peer"),
+                        task_slug="peer", branch="agent/codex/occupied", base_sha=source)
+        previous = lib.lease_path(linked).read_bytes()
+        self.assertIn("active_peer_lease", start().stdout)
+        self.assertEqual(lib.lease_path(linked).read_bytes(), previous)
+        self.assertNotEqual(_run(["git", "symbolic-ref", "HEAD"], linked).returncode, 0)
+        self.assertNotEqual(_run(["git", "show-ref", "--verify", "--quiet", "refs/heads/agent/codex/client-task"], repo).returncode, 0)
+
     def test_turn_new_or_prepared_path_preserves_foreign_index_and_is_idempotent(self) -> None:
         for prepared in (False, True):
             with self.subTest(prepared=prepared):

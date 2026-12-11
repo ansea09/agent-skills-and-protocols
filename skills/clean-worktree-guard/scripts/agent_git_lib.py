@@ -333,6 +333,7 @@ def write_lease(
     branch: str,
     base_sha: str,
     ttl_hours: int = DEFAULT_LEASE_TTL_HOURS,
+    adopted_from_sha: str | None = None,
 ) -> dict[str, Any]:
     now = utc_now()
     payload: dict[str, Any] = {
@@ -345,8 +346,16 @@ def write_lease(
         "acquired_at": now.isoformat(),
         "expires_at": (now + timedelta(hours=ttl_hours)).isoformat(),
     }
+    if adopted_from_sha is not None:
+        payload["adopted_from_sha"] = adopted_from_sha
     lp = lease_path(repo)
-    lp.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    fd, tmp_name = tempfile.mkstemp(prefix=".agent-lease.", dir=lp.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as tmp:
+            tmp.write(json.dumps(payload, indent=2, sort_keys=True) + "\n")
+        os.replace(tmp_name, lp)
+    finally:
+        Path(tmp_name).unlink(missing_ok=True)
     return payload
 
 
