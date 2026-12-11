@@ -1618,6 +1618,52 @@ def verify_remote_base_and_ancestry(
     return {"ok": True, "remote": remote_name, "remote_ref": remote_ref, "live_base_sha": live_base_sha}
 
 
+# Resolve the base interpreter before close can remove a worktree's virtualenv.
+_DELETE_REF_PYTHON = os.path.realpath(getattr(sys, "_base_executable", None) or sys.executable)
+_DELETE_REF_HOOK = """
+import json
+import os
+import subprocess
+import sys
+
+
+def verify():
+    expected = json.loads(os.environ["AGENT_GIT_TX_EXPECTATION"])
+    ref = os.fsencode(expected["ref"])
+    tip = expected["tip"].encode("ascii")
+    zero = b"0" * len(tip)
+    heads = []
+    for line in sys.stdin.buffer.read().splitlines():
+        if line:
+            old, new, name = line.split(b" ", 2)
+            if name.startswith(b"refs/heads/"):
+                heads.append((old, new, name))
+    if heads == [(tip, zero, ref)]:
+        return True
+    if heads != [(zero, zero, ref)]:
+        return False
+
+    # git branch -d can leave the old OID unspecified. In the prepared
+    # phase the ref is locked, and its current value is still readable.
+    actual = subprocess.run(
+        ["git", "rev-parse", "--verify", "--end-of-options", expected["ref"]],
+        capture_output=True,
+        check=False,
+    )
+    return actual.returncode == 0 and actual.stdout.strip() == tip
+
+
+if sys.argv[1] == "prepared":
+    try:
+        allowed = verify()
+    except (KeyError, OSError, TypeError, ValueError):
+        allowed = False
+    if not allowed:
+        print("agent-git tx veto: unexpected ref or tip changed under lock", file=sys.stderr)
+        sys.exit(1)
+"""
+
+
 def delete_local_branch_guarded(
     repo: str | Path,
     *,
@@ -1700,10 +1746,9 @@ def delete_local_branch_guarded(
             return {"status": "deferred", "reason": "squash_equivalence_not_confirmed"}
         delete_flag = "-D"
 
-    # Command-scoped reference-transaction hook verifying exact expected tip under Git lock
-    cli_path = Path(__file__).resolve().with_name("agent-git")
+    # The CLI itself may have lived in the worktree that close just removed.
     hook_name = "agent-git-close-" + uuid4().hex[:12]
-    hook_cmd = shlex.join([sys.executable, "-B", str(cli_path), "_tx-verify"])
+    hook_cmd = shlex.join([_DELETE_REF_PYTHON, "-I", "-B", "-c", _DELETE_REF_HOOK])
     hook_opts = [
         "-c", f"hook.{hook_name}.event=reference-transaction",
         "-c", f"hook.{hook_name}.command={hook_cmd}",

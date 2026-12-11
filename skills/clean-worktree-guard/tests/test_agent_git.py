@@ -8,12 +8,14 @@ import json
 import hashlib
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
 import unicodedata
 import unittest
 from unittest.mock import patch
+import venv
 
 SCRIPTS_DIR = Path(__file__).resolve().parents[1] / "scripts"
 AGENT_GIT = SCRIPTS_DIR / "agent-git"
@@ -85,6 +87,54 @@ class AgentGitTests(unittest.TestCase):
 
     def _turn_commit(self, repo: Path, record: Path, *extra: str):
         return self._ag(repo, "commit", "--turn-state", str(record), "--summary", "-m", "finish the turn", *extra)
+
+    def test_close_when_cli_is_inside_removed_worktree(self) -> None:
+        repo = _init_repo(self.root)
+        scripts = repo / "scripts"
+        scripts.mkdir()
+        for name in ("agent-git", "agent_git_lib.py"):
+            shutil.copy2(SCRIPTS_DIR / name, scripts / name)
+        (repo / ".gitignore").write_text("/.venv/\n", encoding="utf-8")
+        self.assertEqual(_run(["git", "add", ".gitignore", "scripts"], repo).returncode, 0)
+        self.assertEqual(_run(["git", "commit", "-m", "track the CLI"], repo).returncode, 0)
+        tip = _run(["git", "rev-parse", "HEAD"], repo).stdout.strip()
+        linked = self.root / "task worktree"
+        branch = "agent/codex/close-from-linked"
+        self.assertEqual(_run(["git", "worktree", "add", "-b", branch, str(linked)], repo).returncode, 0)
+        env_dir = linked / ".venv"
+        venv.EnvBuilder(with_pip=False).create(env_dir)
+        python = env_dir / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+
+        result = _run([str(python), "-IB", str(linked / "scripts/agent-git"), "close",
+                       "--branch", branch, "--tip", tip], repo)
+
+        self.assertFalse(linked.exists())
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(json.loads(result.stdout)["local_branch"]["status"], "deleted")
+        self.assertEqual(_run(["git", "show-ref", "--exists", f"refs/heads/{branch}"], repo).returncode, 2)
+
+    def test_close_vetoes_tip_change_between_preflight_and_transaction(self) -> None:
+        repo = _init_repo(self.root)
+        branch = "agent/codex/moved-before-delete"
+        ref = f"refs/heads/{branch}"
+        accepted = _run(["git", "rev-parse", "HEAD"], repo).stdout.strip()
+        self.assertEqual(_run(["git", "branch", branch, accepted], repo).returncode, 0)
+        self.assertEqual(_run(["git", "commit", "--allow-empty", "-m", "advance main"], repo).returncode, 0)
+        newer = _run(["git", "rev-parse", "HEAD"], repo).stdout.strip()
+        run_git = lib.run_git
+
+        def move_before_delete(root: Path, *args: str, **kwargs):
+            if args[-4:] == ("branch", "-d", "--", branch):
+                moved = _run(["git", "update-ref", ref, newer, accepted], repo)
+                self.assertEqual(moved.returncode, 0, moved.stderr)
+            return run_git(root, *args, **kwargs)
+
+        with patch.object(lib, "run_git", side_effect=move_before_delete):
+            result = lib.delete_local_branch_guarded(repo, branch=branch, expected_tip=accepted, base_name="main")
+
+        self.assertEqual(result["status"], "deferred", result)
+        self.assertIn("tip changed under lock", result["stderr"])
+        self.assertEqual(_run(["git", "rev-parse", "--verify", ref], repo).stdout.strip(), newer)
 
     def test_adopt_linked_worktree_commit_and_release(self) -> None:
         repo = _init_repo(self.root)
